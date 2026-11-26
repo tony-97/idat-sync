@@ -6,6 +6,7 @@ import {
   fileExt,
   formatSpeed,
 } from "../format";
+import { t, tCount, tMessage } from "../i18n";
 import { FileProgressBar } from "./FileProgressBar";
 import { Icon } from "./Icons";
 
@@ -37,7 +38,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
       <aside class={`act${props.open() ? " open" : ""}`}>
         <div class="ah">
           <div class="ahr">
-            <h2>Activity</h2>
+            <h2>{t("activity.title")}</h2>
             <div class="ahb">
               <Show when={appState.is_syncing}>
                 <button
@@ -45,13 +46,13 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                   class="btn danger"
                   onClick={() => callApi("cancel_sync")}
                 >
-                  Cancel
+                  {t("sync.cancel")}
                 </button>
               </Show>
               <button
                 type="button"
                 class="btn ico"
-                title="Close"
+                title={t("common.close")}
                 onClick={props.onClose}
               >
                 <Icon name="x" size={14} />
@@ -65,8 +66,8 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
               <div class="ov">
                 <small>
                   {appState.is_syncing
-                    ? "Scanning course contents…"
-                    : 'No sync running. Click "Sync" to start.'}
+                    ? t("activity.scanning")
+                    : t("activity.idle")}
                 </small>
               </div>
             }
@@ -74,7 +75,10 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
             <div class="ov">
               <b>{act().percent}%</b>
               <small>
-                {act().completed} of {act().total_pending} files
+                {tCount("activity.progressFiles", act().total_pending, {
+                  completed: act().completed,
+                  total: act().total_pending,
+                })}
                 {appState.is_syncing && totalSpeed() > 0
                   ? ` · ${formatSpeed(totalSpeed())}`
                   : ""}
@@ -89,11 +93,11 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
         <div class="ab">
           <div class="sec">
             <h3>
-              Downloading now<span>{act().downloading.length}</span>
+              {t("activity.downloadingNow")}<span>{act().downloading.length}</span>
             </h3>
             <Show
               when={act().downloading.length > 0}
-              fallback={<small>Nothing downloading</small>}
+              fallback={<small>{t("activity.nothingDownloading")}</small>}
             >
               <For each={act().downloading}>
                 {(item) => (
@@ -106,7 +110,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                       class="ext"
                       style={{ "--c": extColor(item.name) }}
                     >
-                      {fileExt(item.name)}
+                      {fileExt(item.name) || t("common.fileBadge")}
                     </span>
                     <div class="fi">
                       <b title={item.name}>{item.name}</b>
@@ -128,7 +132,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
           <Show when={act().queued.length > 0}>
             <div class="sec">
               <h3>
-                Up next<span>{act().queued.length}</span>
+                {t("activity.upNext")}<span>{act().queued.length}</span>
               </h3>
               <For each={act().queued.slice(0, 6)}>
                 {(item) => (
@@ -147,7 +151,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                 )}
               </For>
               <Show when={act().queued.length > 6}>
-                <small>+{act().queued.length - 6} more</small>
+                <small>{t("activity.more", { count: act().queued.length - 6 })}</small>
               </Show>
             </div>
           </Show>
@@ -155,7 +159,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
           <Show when={act().failed.length > 0}>
             <div class="sec">
               <h3 style={{ color: "var(--err)" }}>
-                Failed<span>{act().failed.length}</span>
+                {t("activity.failed")}<span>{act().failed.length}</span>
               </h3>
               <For each={act().failed}>
                 {(item) => (
@@ -168,12 +172,14 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                       class="ext"
                       style={{ "--c": "var(--err)" }}
                     >
-                      {fileExt(item.name)}
+                      {fileExt(item.name) || t("common.fileBadge")}
                     </span>
                     <div class="fi">
                       <b title={item.name}>{item.name}</b>
                       <small>{item.course_name}</small>
-                      <span class="ferr">{item.error || "Failed"}</span>
+                      <span class="ferr">
+                        {tMessage(item.error_msg, item.error) || t("activity.failed")}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -184,7 +190,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
           <Show when={act().finished.length > 0}>
             <div class="sec">
               <h3>
-                Finished<span>{act().finished.length}</span>
+                {t("activity.finished")}<span>{act().finished.length}</span>
               </h3>
               <For each={act().finished.slice(-6).reverse()}>
                 {(item) => (
@@ -212,7 +218,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
 
         <div class="af">
           <Icon name="check" size={14} />
-          {act().skipped} files already up to date were skipped
+          {tCount("activity.skippedFiles", act().skipped)}
         </div>
       </aside>
     </>

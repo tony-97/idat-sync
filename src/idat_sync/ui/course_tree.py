@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 
 from idat_sync.domain.course import course_term_sort_key, get_course_term
 from idat_sync.domain.sync import ContentSyncState
+from idat_sync.ui.messages import UiText
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -117,7 +118,7 @@ class _FileNode:
     rel_path: str
     status: RowStatus
     discovered_status: RowStatus
-    error: str = ""
+    error: UiText = field(default_factory=UiText)
     dl: _FileProgress = field(default_factory=_FileProgress)
 
     @property
@@ -144,7 +145,8 @@ class _FileNode:
             "downloaded": self.dl.downloaded,
             "total": self.dl.total,
             "speed_bps": self.dl.speed_bps,
-            "error": self.error,
+            "error": self.error.text,
+            "error_msg": self.error.msg,
         }
 
 
@@ -374,13 +376,18 @@ class CourseTree:
             "speed_bps": file_node.dl.speed_bps,
         }
 
-    def set_file_status(self, path: Path, status: RowStatus, error: str = "") -> None:
+    def set_file_status(
+        self,
+        path: Path,
+        status: RowStatus,
+        error: str | UiText = "",
+    ) -> None:
         """Update a pending file row and advance parent progress on completion."""
         if (entry := self._file_to_course.get(path)) is None:
             return
         course_id, file_node = entry
         file_node.status = status
-        file_node.error = error
+        file_node.error = error if isinstance(error, UiText) else UiText(error)
         if status is RowStatus.DOWNLOADING:
             file_node.dl.reset(percent=0)
         elif status is RowStatus.COMPLETED:
@@ -425,7 +432,7 @@ class CourseTree:
                 if file_node.status in _REVERTIBLE_FILE_STATUSES:
                     file_node.status = file_node.discovered_status
                     file_node.dl.reset(percent=0)
-                    file_node.error = ""
+                    file_node.error = UiText()
 
     def activity_to_dict(self) -> dict[str, Any]:
         """Project aggregate activity counters and per-bucket file lists."""
@@ -467,7 +474,9 @@ class CourseTree:
                         {**base, "downloaded": f.dl.downloaded, "total": f.dl.total}
                     )
                 elif f.status is RowStatus.FAILED:
-                    buckets["failed"].append({**base, "error": f.error})
+                    buckets["failed"].append(
+                        {**base, "error": f.error.text, "error_msg": f.error.msg}
+                    )
         completed = len(buckets["finished"])
         failed_count = len(buckets["failed"])
         total_pending = (

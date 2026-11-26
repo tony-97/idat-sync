@@ -98,6 +98,7 @@ class SyncConfig:  # pylint: disable=too-many-instance-attributes
     semester_start: date = date(2025, 9, 22)
     request_delay: float = 30.0
     session_file: Path = Path("./session.json")
+    preferences_file: Path = Path("./preferences.json")
     log_file: Path = Path("./log.err")
     moodle_base_url: str = "https://aulavirtual.idat.edu.pe"
     sharepoint_host: str = "idat628.sharepoint.com"
@@ -134,6 +135,11 @@ class SyncConfig:  # pylint: disable=too-many-instance-attributes
 
         object.__setattr__(
             self, "session_file", _normalize_path(self.session_file, "session_file")
+        )
+        object.__setattr__(
+            self,
+            "preferences_file",
+            _normalize_path(self.preferences_file, "preferences_file"),
         )
         object.__setattr__(self, "log_file", _normalize_path(self.log_file, "log_file"))
         object.__setattr__(
@@ -243,6 +249,7 @@ def load_config(root: str | Path = ".") -> SyncConfig:
 
     overrides: dict[str, object] = {
         "session_file": root_dir / "session.json",
+        "preferences_file": root_dir / "preferences.json",
         "log_file": root_dir / "log.err",
     }
     for field_name in valid_fields:

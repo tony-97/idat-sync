@@ -26,7 +26,8 @@ from idat_sync.bootstrap import create_sync_service
 from idat_sync.domain.course import Course, get_course_term, get_in_progress_course_ids
 from idat_sync.ui.base import AppFrame
 from idat_sync.ui.course_tree import CourseTree, RowStatus
-from idat_sync.ui.error_format import format_ui_error
+from idat_sync.ui.error_format import format_ui_error_pair
+from idat_sync.ui.messages import UiText, ui_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
     from idat_sync.application.sync_service import IDATSync
     from idat_sync.config import SyncConfig
     from idat_sync.ui.app import MainApp
+    from idat_sync.ui.messages import MessageCode, UiMessage
 
 _logger = logging.getLogger(__name__)
 
@@ -59,7 +61,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         self.courses_loaded = False
         self.folder_path = ""
         self.status = "Loading courses..."
+        self.status_msg: UiMessage | None = ui_message("loading_courses")
         self.error = ""
+        self.error_msg: UiMessage | None = None
         self.auth_expired = False
         self.is_syncing = False
         self._cancel_requested = False
@@ -69,6 +73,21 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
     def _set_is_syncing(self, value: bool) -> None:  # noqa: FBT001
         self.is_syncing = value
         self._notify()
+
+    def _set_status(
+        self,
+        text: str,
+        code: MessageCode,
+        *,
+        params: dict[str, str | int] | None = None,
+        cause: UiMessage | None = None,
+    ) -> None:
+        self.status = text
+        self.status_msg = ui_message(code, params=params, cause=cause)
+
+    def _set_error(self, error: UiText) -> None:
+        self.error = error.text
+        self.error_msg = error.msg
 
     @property
     def can_sync(self) -> bool:
@@ -81,7 +100,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             "view": "sync",
             "folder_path": self.folder_path,
             "status": self.status,
+            "status_msg": self.status_msg,
             "error": self.error,
+            "error_msg": self.error_msg,
             "auth_expired": self.auth_expired,
             "courses_loaded": self.courses_loaded,
             "is_syncing": self.is_syncing,
@@ -113,7 +134,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self.app.open_path(path)
         except OSError as exc:
             _logger.error("Failed to open file %s: %s", path, exc)  # noqa: TRY400
-            self.error = "Could not open file"
+            self._set_error(
+                UiText("Could not open file", ui_message("open_file_error"))
+            )
             self._notify()
 
     def _refresh_selection(self) -> None:
@@ -127,9 +150,13 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             courses, self.selected_course_ids, in_progress=self.in_progress_ids
         )
         self.courses_loaded = True
-        self.error = ""
+        self._set_error(UiText())
         self.auth_expired = False
-        self.status = f"Loaded {len(self.courses)} courses."
+        self._set_status(
+            f"Loaded {len(self.courses)} courses.",
+            "loaded_courses",
+            params={"count": len(self.courses)},
+        )
         self._notify()
 
     def select_in_progress(self) -> None:
@@ -213,24 +240,38 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 await self.aclose()
             raise
 
-    def _with_log_hint(self, message: str) -> str:
-        return f"{message}. Check {self.config.log_file.name} for details."
+    def _with_log_hint(self, error: UiText) -> UiText:
+        msg = (
+            ui_message(
+                "with_log_hint",
+                params={"log_file": self.config.log_file.name},
+                cause=error.msg,
+            )
+            if error.msg is not None
+            else None
+        )
+        return UiText(
+            f"{error.text}. Check {self.config.log_file.name} for details.",
+            msg,
+        )
 
     def _set_error_status(self, exc: IDATSyncError) -> None:
-        summary = format_ui_error(exc)
+        err = format_ui_error_pair(exc)
         self.auth_expired = isinstance(exc, CredentialsExpiredError)
         if self.auth_expired:
-            self.error = summary
-            self.status = "Credentials expired. Sign in again."
+            self._set_error(err)
+            self._set_status(
+                "Credentials expired. Sign in again.", "credentials_expired_status"
+            )
         else:
-            self.error = self._with_log_hint(summary)
-            self.status = f"Sync error: {summary}"
+            self._set_error(self._with_log_hint(err))
+            self._set_status(f"Sync error: {err.text}", "sync_error", cause=err.msg)
         self._notify()
 
     async def load_idat_sync(self, credentials: Credentials) -> None:
         """Initialize the sync service and load the user's course list."""
         self.credentials = credentials
-        self.error = ""
+        self._set_error(UiText())
         self.auth_expired = False
         async with self._busy(self._set_is_syncing):
             try:
@@ -248,7 +289,11 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     def _on_course_started(self, course: Course, course_dir: Path) -> None:
         self.course_tree.start_course(course.id, course_dir)
-        self.status = f"Fetching contents for {course.name}..."
+        self._set_status(
+            f"Fetching contents for {course.name}...",
+            "fetching_course",
+            params={"course": course.name},
+        )
         self._notify()
 
     def _on_file_discovered(self, event: CourseFileDiscovered) -> None:
@@ -261,7 +306,11 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     def _on_download_started(self, path: Path) -> None:
         self.course_tree.set_file_status(path, RowStatus.DOWNLOADING)
-        self.status = f"Downloading {path.name}..."
+        self._set_status(
+            f"Downloading {path.name}...",
+            "downloading_file",
+            params={"file": path.name},
+        )
         self._notify()
 
     def _on_download_progress(self, event: TaskDownloadProgress) -> None:
@@ -277,7 +326,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     def _on_download_failed(self, path: Path, error: IDATSyncError) -> None:
         self.course_tree.set_file_status(
-            path, RowStatus.FAILED, error=format_ui_error(error)
+            path,
+            RowStatus.FAILED,
+            error=format_ui_error_pair(error),
         )
         self._notify()
 
@@ -315,9 +366,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         return list(self.courses)
 
     def _prepare_sync_run(self, targets: Sequence[Course]) -> None:
-        self.error = ""
+        self._set_error(UiText())
         self.auth_expired = False
-        self.status = "Starting sync..."
+        self._set_status("Starting sync...", "starting_sync")
         self.course_tree.reset_for_sync([c.id for c in targets])
 
     async def _run_sync(
@@ -347,15 +398,19 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             failed_count = self.course_tree.activity_to_dict()["failed_count"]
             if failed_count > 0:
                 noun = "file" if failed_count == 1 else "files"
-                self.error = self._with_log_hint(
-                    f"{failed_count} {noun} failed to download"
+                failed_err = UiText(
+                    f"{failed_count} {noun} failed to download",
+                    ui_message("files_failed", params={"count": failed_count}),
                 )
+                self._set_error(self._with_log_hint(failed_err))
             else:
-                self.error = self._with_log_hint(format_ui_error(first_error))
-            self.status = "Sync completed with errors."
+                self._set_error(self._with_log_hint(format_ui_error_pair(first_error)))
+            self._set_status(
+                "Sync completed with errors.", "sync_completed_with_errors"
+            )
         else:
-            self.error = ""
-            self.status = "Sync done."
+            self._set_error(UiText())
+            self._set_status("Sync done.", "sync_done")
         self._notify()
 
     async def _execute_sync(self, target_ids: set[int] | None) -> None:
@@ -369,9 +424,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 return
             self._prepare_sync_run(targets)
         else:
-            self.error = ""
+            self._set_error(UiText())
             self.auth_expired = False
-            self.status = "Loading courses..."
+            self._set_status("Loading courses...", "loading_courses")
         self._cancel_requested = False
         async with self._busy(self._set_is_syncing):
             self._sync_task = asyncio.current_task()
@@ -381,7 +436,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 if not self._cancel_requested:
                     raise
                 self.course_tree.cancel_sync()
-                self.status = "Sync cancelled."
+                self._set_status("Sync cancelled.", "sync_cancelled")
                 self._notify()
             except IDATSyncError as exc:
                 self._set_error_status(exc)

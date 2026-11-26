@@ -1,6 +1,7 @@
 import type { Component } from "solid-js";
 import { progressById } from "../bridge";
 import { formatBytes, formatSpeed } from "../format";
+import { t } from "../i18n";
 
 interface FileProgressBarProps {
   id: string;
@@ -20,7 +21,7 @@ export const FileProgressBar: Component<FileProgressBarProps> = (props) => {
   const indet = () => waiting() || pct() === null;
 
   const text = () => {
-    if (waiting()) return "Waiting…";
+    if (waiting()) return t("progress.waiting");
     const parts: string[] = [];
     const p = pct();
     if (p !== null && p !== undefined) parts.push(`${p}%`);

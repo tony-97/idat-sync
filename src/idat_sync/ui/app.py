@@ -19,6 +19,12 @@ from idat_sync.bootstrap import create_auth_service
 from idat_sync.config import WEBVIEW_USER_AGENT, is_android
 from idat_sync.ui.base import AppFrame
 from idat_sync.ui.login_frame import LoginFrame
+from idat_sync.ui.preferences import (
+    LocaleSetting,
+    is_supported_locale,
+    load_locale,
+    save_locale,
+)
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
@@ -70,6 +76,10 @@ class _JsApi:
     def get_state(self) -> dict[str, Any]:
         """Return the current serialized UI state snapshot."""
         return self._app.get_state()
+
+    def set_locale(self, locale: str) -> None:
+        """Persist and apply a supported UI locale ('en' or 'es')."""
+        self._call_on_loop(self._app.set_locale, locale)
 
     def login(self, username: str, password: str) -> None:
         """Start an async login attempt on the active LoginFrame."""
@@ -155,6 +165,7 @@ class MainApp:
         """Initialize event loop, auth service, and initial frame."""
         self.loop = asyncio.new_event_loop()
         self.config = config
+        self.locale: LocaleSetting = load_locale(self.config.preferences_file)
         self.auth = create_auth_service(self.config)
         self.window = window
         self._frame: AppFrame | None = None
@@ -171,7 +182,17 @@ class MainApp:
 
     def get_state(self) -> dict[str, Any]:
         """Serialize the active component controller's state for the frontend."""
-        return self._frame.to_dict() if self._frame is not None else {}
+        state = self._frame.to_dict() if self._frame is not None else {}
+        state["locale"] = self.locale
+        return state
+
+    def set_locale(self, locale: str) -> None:
+        """Persist and apply a supported UI locale, ignoring invalid values."""
+        if not is_supported_locale(locale):
+            return
+        self.locale = locale
+        save_locale(self.config.preferences_file, locale)
+        self.push_state()
 
     def push_state(self) -> None:
         """Push the current JSON state snapshot to any attached WebView window."""

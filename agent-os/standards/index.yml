@@ -6,6 +6,10 @@ backend:
   content-strategy-dispatch:
     description: URL strategy routing (can_handle), bottom-up Content.in_folder path composition, and generic Downloader[C] rate-limit groups
 
+frontend:
+  i18n-messages:
+    description: Zero-dependency typed en/es dictionaries, navigator.language auto-detection, file-backed locale persistence, and additive UiMessage payloads
+
 global:
   layer-boundaries:
     description: Four-layer package boundaries (domain, application, infrastructure, ui), hexagonal dependency inversion, and FileSystemPort rules

@@ -35,7 +35,7 @@ export function courseColor(courseId: number): string {
 
 export function fileExt(name: string): string {
   const idx = name.lastIndexOf(".");
-  if (idx <= 0 || idx === name.length - 1) return "FILE";
+  if (idx <= 0 || idx === name.length - 1) return "";
   const ext = name.slice(idx + 1).toUpperCase();
   return ext.length > 5 ? ext.slice(0, 5) : ext;
 }
@@ -97,12 +97,14 @@ export function compactFolder(folder: FolderNode): CompactFolder {
   };
 }
 
+export const OTHER_TERM = "Other";
+
 export function groupCoursesByTerm(
   courses: CourseNode[],
 ): Array<{ term: string; courses: CourseNode[] }> {
   const map = new Map<string, CourseNode[]>();
   for (const c of courses) {
-    const t = c.term || "Other";
+    const t = c.term || OTHER_TERM;
     const list = map.get(t);
     if (list) list.push(c);
     else map.set(t, [c]);

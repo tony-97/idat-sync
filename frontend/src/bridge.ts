@@ -20,12 +20,15 @@ const EMPTY_ACTIVITY: ActivitySnapshot = {
 
 const INITIAL_STATE: AppState = {
   view: "",
+  locale: "",
   username: "",
   is_login: false,
   mfa_open: false,
   folder_path: "",
   status: "",
+  status_msg: null,
   error: "",
+  error_msg: null,
   auth_expired: false,
   courses_loaded: false,
   is_syncing: false,
@@ -43,12 +46,15 @@ function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
   if (!raw) return INITIAL_STATE;
   return {
     view: raw.view ?? "",
+    locale: raw.locale ?? "",
     username: raw.username ?? "",
     is_login: Boolean(raw.is_login),
     mfa_open: Boolean(raw.mfa_open),
     folder_path: raw.folder_path ?? "",
     status: raw.status ?? "",
+    status_msg: raw.status_msg ?? null,
     error: raw.error ?? "",
+    error_msg: raw.error_msg ?? null,
     auth_expired: Boolean(raw.auth_expired),
     courses_loaded: Boolean(raw.courses_loaded),
     is_syncing: Boolean(raw.is_syncing),

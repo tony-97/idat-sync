@@ -1,21 +1,25 @@
 import { Show, createSignal, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import { toggleTheme } from "../format";
+import { t, tMessage } from "../i18n";
 import { Icon } from "./Icons";
+import { LocaleToggle } from "./LocaleToggle";
 
 export const AuthOnboarding: Component = () => {
   const [username, setUsername] = createSignal(appState.username);
   const [password, setPassword] = createSignal("");
   const [showPw, setShowPw] = createSignal(false);
   const [mfaCode, setMfaCode] = createSignal("");
-  const [localErr, setLocalErr] = createSignal("");
+  const [localErr, setLocalErr] = createSignal<
+    "auth.errMissingCreds" | "auth.errMissingMfa" | ""
+  >("");
 
   const submitLogin = (e: SubmitEvent) => {
     e.preventDefault();
     const u = username().trim();
     const p = password();
     if (!u || !p) {
-      setLocalErr("Enter your username and password.");
+      setLocalErr("auth.errMissingCreds");
       return;
     }
     setLocalErr("");
@@ -26,7 +30,7 @@ export const AuthOnboarding: Component = () => {
     e.preventDefault();
     const code = mfaCode().trim();
     if (code.length < 6) {
-      setLocalErr("Enter the 6-digit verification code.");
+      setLocalErr("auth.errMissingMfa");
       return;
     }
     setLocalErr("");
@@ -34,15 +38,19 @@ export const AuthOnboarding: Component = () => {
     setMfaCode("");
   };
 
-  const errorText = () => localErr() || appState.error;
+  const errorText = () => {
+    const local = localErr();
+    return local ? t(local) : tMessage(appState.error_msg, appState.error);
+  };
 
   return (
     <div class="onb">
       <div class="onb-tools">
+        <LocaleToggle />
         <button
           type="button"
           class="btn ico"
-          title="Toggle theme"
+          title={t("theme.toggle")}
           onClick={toggleTheme}
         >
           <Icon name="moon" />
@@ -51,7 +59,7 @@ export const AuthOnboarding: Component = () => {
           <button
             type="button"
             class="btn ico"
-            title="Sign out"
+            title={t("sidebar.logout")}
             disabled={appState.is_syncing}
             onClick={() => callApi("logout")}
           >
@@ -68,8 +76,8 @@ export const AuthOnboarding: Component = () => {
               <div class="obi">
                 <Icon name="shield" size={30} />
               </div>
-              <h1>Enter your verification code</h1>
-              <p>Enter the 6-digit verification code from your authenticator or SMS.</p>
+              <h1>{t("auth.mfaTitle")}</h1>
+              <p>{t("auth.mfaPrompt")}</p>
               <input
                 class="otp"
                 inputmode="numeric"
@@ -86,7 +94,7 @@ export const AuthOnboarding: Component = () => {
                 <div class="note err">{errorText()}</div>
               </Show>
               <button type="submit" class="btn pri lg w">
-                Verify and continue
+                {t("auth.mfaSubmit")}
               </button>
               <div class="rs">
                 <button
@@ -98,7 +106,7 @@ export const AuthOnboarding: Component = () => {
                     callApi("cancel_mfa");
                   }}
                 >
-                  Cancel verification
+                  {t("auth.mfaCancel")}
                 </button>
               </div>
             </form>
@@ -111,8 +119,8 @@ export const AuthOnboarding: Component = () => {
                 <div class="obi">
                   <i class="spin" style={{ width: "26px", height: "26px" }} />
                 </div>
-                <h1>Signing you in…</h1>
-                <p>Checking your credentials with Moodle and SharePoint.</p>
+                <h1>{t("auth.signingIn")}</h1>
+                <p>{t("auth.signingInHint")}</p>
                 <div class="bar">
                   <u class="indet" />
                 </div>
@@ -123,30 +131,30 @@ export const AuthOnboarding: Component = () => {
               <div class="obi">
                 <Icon name="dl" size={30} />
               </div>
-              <h1>Sign in to IDAT Sync</h1>
-              <p>Use your institutional account to load and synchronize your courses.</p>
+              <h1>{t("auth.title")}</h1>
+              <p>{t("auth.subtitle")}</p>
               <label class="fld">
-                Username or email
+                {t("auth.usernameLabel")}
                 <input
                   autocomplete="username"
-                  placeholder="user@idat.edu.pe"
+                  placeholder={t("auth.usernamePlaceholder")}
                   value={username()}
                   onInput={(e) => setUsername(e.currentTarget.value)}
                   autofocus
                 />
               </label>
               <label class="fld">
-                Password
+                {t("auth.passwordLabel")}
                 <div class="pw">
                   <input
                     type={showPw() ? "text" : "password"}
                     autocomplete="current-password"
-                    placeholder="Your password"
+                    placeholder={t("auth.passwordPlaceholder")}
                     value={password()}
                     onInput={(e) => setPassword(e.currentTarget.value)}
                   />
                   <button type="button" onClick={() => setShowPw((v) => !v)}>
-                    {showPw() ? "Hide" : "Show"}
+                    {showPw() ? t("auth.hidePassword") : t("auth.showPassword")}
                   </button>
                 </div>
               </label>
@@ -154,7 +162,7 @@ export const AuthOnboarding: Component = () => {
                 <div class="note err">{errorText()}</div>
               </Show>
               <button type="submit" class="btn pri lg w">
-                Sign in
+                {t("auth.signIn")}
               </button>
             </form>
           </Show>
@@ -169,13 +177,12 @@ export const AuthOnboarding: Component = () => {
               <div class="obi">
                 <Icon name={appState.error ? "alert" : "folder"} size={30} />
               </div>
-              <h1>Keep your course files in sync</h1>
-              <p>
-                Pick a folder on this device. IDAT Sync creates one folder per
-                course and downloads only files that are new or changed.
-              </p>
-              <Show when={appState.error}>
-                <div class="note err">{appState.error}</div>
+              <h1>{t("onboarding.title")}</h1>
+              <p>{t("onboarding.body")}</p>
+              <Show when={appState.error_msg || appState.error}>
+                <div class="note err">
+                  {tMessage(appState.error_msg, appState.error)}
+                </div>
               </Show>
               <div class="rs">
                 <Show
@@ -186,7 +193,7 @@ export const AuthOnboarding: Component = () => {
                       class="btn pri lg"
                       onClick={() => callApi("browse_folder")}
                     >
-                      Choose folder…
+                      {t("onboarding.chooseFolder")}
                     </button>
                   }
                 >
@@ -195,7 +202,7 @@ export const AuthOnboarding: Component = () => {
                     class="btn pri lg"
                     onClick={() => callApi("retry_load")}
                   >
-                    Retry
+                    {t("common.retry")}
                   </button>
                 </Show>
                 <Show when={appState.auth_expired || (!appState.courses_loaded && appState.error)}>
@@ -204,11 +211,11 @@ export const AuthOnboarding: Component = () => {
                     class="btn lg"
                     onClick={() => callApi("logout")}
                   >
-                    Sign out
+                    {t("sidebar.logout")}
                   </button>
                 </Show>
               </div>
-              <small>You can change the sync folder anytime</small>
+              <small>{t("onboarding.changeAnytime")}</small>
             </div>
           }
         >
@@ -216,8 +223,11 @@ export const AuthOnboarding: Component = () => {
             <div class="obi">
               <i class="spin" style={{ width: "26px", height: "26px" }} />
             </div>
-            <h1>Loading your courses…</h1>
-            <p>{appState.status || "Connecting to IDAT Moodle and SharePoint…"}</p>
+            <h1>{t("onboarding.loadingTitle")}</h1>
+            <p>
+              {tMessage(appState.status_msg, appState.status) ||
+                t("onboarding.connecting")}
+            </p>
             <div class="bar">
               <u class="indet" />
             </div>

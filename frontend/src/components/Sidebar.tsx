@@ -1,13 +1,16 @@
 import { For, Show, createMemo, createSignal, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import {
+  OTHER_TERM,
   collectFiles,
   courseColor,
   groupCoursesByTerm,
   toggleTheme,
 } from "../format";
+import { t, tCount, tRowStatus } from "../i18n";
 import type { CourseNode, RowStatus } from "../types";
 import { Icon } from "./Icons";
+import { LocaleToggle } from "./LocaleToggle";
 
 interface SidebarProps {
   activeCourseId: () => number | null;
@@ -88,11 +91,11 @@ export const Sidebar: Component<SidebarProps> = (props) => {
         <button
           type="button"
           class={`btn pbtn${props.desktopOpen() ? " d-on" : ""}${props.mobileOpen() ? " m-on" : ""}`}
-          title="Toggle courses"
+          title={t("sidebar.toggleCourses")}
           onClick={props.onToggleSidebar}
         >
           <Icon name="sidebar" size={15} />
-          <span>Courses</span>
+          <span>{t("sidebar.courses")}</span>
           <span class="bdg">
             {selectedCount()}/{appState.courses.length}
           </span>
@@ -103,7 +106,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             <Icon name="folder" size={20} />
           </span>
           <div class="pp">
-            <small>Local folder</small>
+            <small>{t("sidebar.localFolder")}</small>
             <b title={appState.folder_path}>{appState.folder_path}</b>
           </div>
           <button
@@ -112,7 +115,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             disabled={appState.is_syncing}
             onClick={() => callApi("browse_folder")}
           >
-            Change
+            {t("sidebar.changeFolder")}
           </button>
         </div>
 
@@ -120,19 +123,20 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           <button
             type="button"
             class={`btn pbtn${props.activityOpen() ? " on" : ""}`}
-            title="Toggle activity"
+            title={t("activity.toggle")}
             onClick={props.onToggleActivity}
           >
             <Icon name="activity" size={15} />
-            <span>Activity</span>
+            <span>{t("activity.title")}</span>
             <Show when={activityBadgeCount() > 0}>
               <span class={activityBadgeClass()}>{activityBadgeCount()}</span>
             </Show>
           </button>
+          <LocaleToggle />
           <button
             type="button"
             class="btn ico"
-            title="Toggle theme"
+            title={t("theme.toggle")}
             onClick={toggleTheme}
           >
             <Icon name="moon" />
@@ -140,7 +144,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           <button
             type="button"
             class="btn ico"
-            title="Sign out"
+            title={t("sidebar.logout")}
             disabled={appState.is_syncing}
             onClick={() => callApi("logout")}
           >
@@ -160,14 +164,14 @@ export const Sidebar: Component<SidebarProps> = (props) => {
         <div class="cl">
           <div class="chd">
             <div class="chd-l">
-              <b>Courses by term</b>
+              <b>{t("sidebar.coursesByTerm")}</b>
               <span class="bdg">
                 {selectedCount()}/{appState.courses.length}
               </span>
               <button
                 type="button"
                 class="btn ico mo"
-                title="Close"
+                title={t("common.close")}
                 onClick={props.onCloseMobile}
               >
                 <Icon name="x" size={14} />
@@ -180,7 +184,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                 disabled={appState.is_syncing}
                 onClick={() => callApi("select_in_progress")}
               >
-                Active term
+                {t("sidebar.activeTerm")}
               </button>
               <span class="sep">·</span>
               <button
@@ -189,7 +193,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                 disabled={selectedCount() === 0 || appState.is_syncing}
                 onClick={() => callApi("clear_selection")}
               >
-                Clear
+                {t("sidebar.clear")}
               </button>
             </div>
           </div>
@@ -205,6 +209,8 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                 return "";
               };
               const collapsed = () => isTermCollapsed(group.term);
+              const termLabel = () =>
+                group.term === OTHER_TERM ? t("term.other") : group.term;
 
               return (
                 <div class={`term${collapsed() ? "" : " open"}`}>
@@ -212,7 +218,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                     <button
                       type="button"
                       class="cb"
-                      title={`Select all courses in ${group.term}`}
+                      title={t("sidebar.selectAllInTerm", { term: termLabel() })}
                       disabled={appState.is_syncing}
                       onClick={() => callApi("toggle_term", group.term)}
                     >
@@ -231,10 +237,9 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                       onClick={() => toggleTermFold(group.term)}
                     >
                       <Icon name="chev" size={14} />
-                      <b>{group.term}</b>
+                      <b>{termLabel()}</b>
                       <small>
-                        {group.courses.length} course
-                        {group.courses.length === 1 ? "" : "s"}
+                        {tCount("sidebar.courseCount", group.courses.length)}
                       </small>
                     </button>
                   </div>
@@ -248,7 +253,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                             <button
                               type="button"
                               class="cb"
-                              title="Select course"
+                              title={t("sidebar.selectCourse")}
                               disabled={appState.is_syncing}
                               onClick={() => callApi("toggle_course", course.id)}
                             >
@@ -272,7 +277,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                               />
                               <span class="cn">
                                 <b>{course.name}</b>
-                                <small>{course.status}</small>
+                                <small>{tRowStatus(course.status)}</small>
                               </span>
                               <Show when={badge().ok || badge().text}>
                                 <span class={badge().cls}>

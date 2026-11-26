@@ -1,3 +1,38 @@
+export type Locale = "en" | "es";
+
+export type MessageCode =
+  | "auth_mfa"
+  | "auth_timeout"
+  | "auth_sharepoint"
+  | "auth_credentials"
+  | "credentials_expired"
+  | "credential_store_error"
+  | "fs_write_error"
+  | "fs_read_error"
+  | "remote_http_error"
+  | "remote_network_error"
+  | "remote_service_error"
+  | "unexpected_sync_error"
+  | "loading_courses"
+  | "loaded_courses"
+  | "credentials_expired_status"
+  | "fetching_course"
+  | "downloading_file"
+  | "starting_sync"
+  | "sync_completed_with_errors"
+  | "sync_done"
+  | "sync_cancelled"
+  | "open_file_error"
+  | "files_failed"
+  | "with_log_hint"
+  | "sync_error";
+
+export interface UiMessage {
+  code: MessageCode;
+  params?: Record<string, string | number>;
+  cause?: UiMessage;
+}
+
 export type RowStatus =
   | "Idle"
   | "Queued"
@@ -22,6 +57,7 @@ export interface FileNode {
   total: number | null;
   speed_bps: number | null;
   error: string;
+  error_msg?: UiMessage | null;
 }
 
 export interface FolderNode {
@@ -71,6 +107,7 @@ export interface ActivityFinishedItem extends ActivityItemBase {
 
 export interface ActivityFailedItem extends ActivityItemBase {
   error: string;
+  error_msg?: UiMessage | null;
 }
 
 export interface ActivitySnapshot {
@@ -96,12 +133,15 @@ export interface FileProgressPayload {
 
 export interface AppState {
   view: "login" | "sync" | "";
+  locale: Locale | "";
   username: string;
   is_login: boolean;
   mfa_open: boolean;
   folder_path: string;
   status: string;
+  status_msg: UiMessage | null;
   error: string;
+  error_msg: UiMessage | null;
   auth_expired: boolean;
   courses_loaded: boolean;
   is_syncing: boolean;
@@ -112,6 +152,7 @@ export interface AppState {
 
 export interface PywebviewApi {
   get_state(): Promise<Partial<AppState>> | Partial<AppState>;
+  set_locale(locale: Locale): Promise<void> | void;
   login(username: string, password: string): Promise<void> | void;
   submit_mfa(code: string): Promise<void> | void;
   cancel_mfa(): Promise<void> | void;

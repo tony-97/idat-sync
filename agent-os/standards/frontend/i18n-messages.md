@@ -1,0 +1,6 @@
+# Frontend i18n & Additive Backend `UiMessage` Convention
+
+- **Zero-dependency typed dictionaries**: `frontend/src/i18n/en.ts` exports canonical `en` (`ui`, `rowStatus`, `rowSubtitle`, `messages`) `as const`; `frontend/src/i18n/es.ts` uses `satisfies MessagesDict` so missing or misspelled keys fail `tsc --noEmit`.
+- **Locale detection & persistence**: `detectLocale()` resolves `navigator.language` (`es*` -> `"es"`, else `"en"`). Persisted `appState.locale` (`"en"` | `"es"` | `""`) overrides auto-detection, and `toggleLocale()` updates the signal + `<html lang>` immediately before calling `callApi("set_locale", next)` (persisted to `SyncConfig.preferences_file`).
+- **Additive `UiMessage` payloads**: Python UI controllers (`LoginFrame`, `SyncFrame`, `CourseTree`) keep English `status` / `error` / `RowStatus` strings intact and emit additive `status_msg` / `error_msg` (`{"code": str, "params"?: ..., "cause"?: UiMessage} | null`) via `ui_message()` / `format_ui_error_pair()` (or `format_ui_error_message()`).
+- **Frontend rendering**: Use `t()`, `tRowStatus()`, `tRowSubtitle()`, and `tMessage(msg, fallback)` instead of hardcoded English strings or bare string-equality checks on `appState.status` (e.g., check `appState.status_msg ? appState.status_msg.code === "sync_done" : appState.status === "Sync done."`).

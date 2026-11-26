@@ -123,6 +123,7 @@ class TestLoadConfig(unittest.TestCase):
         assert cfg == SyncConfig()
         assert root_cfg == SyncConfig(
             session_file=missing_root / "session.json",
+            preferences_file=missing_root / "preferences.json",
             log_file=missing_root / "log.err",
         )
 
@@ -161,6 +162,7 @@ class TestLoadConfig(unittest.TestCase):
         assert cfg.request_delay == 1.5
         assert cfg.recordings_folder_name == "Videos"
         assert cfg.session_file == root_dir / "session.json"
+        assert cfg.preferences_file == root_dir / "preferences.json"
         assert cfg.log_file == root_dir / "log.err"
         assert cfg.week_folder_prefix == "Semana"
         assert cfg.timezone == "UTC"
@@ -188,6 +190,26 @@ class TestLoadConfig(unittest.TestCase):
         assert cfg.request_delay == 5.0
         assert cfg.session_file == Path("./custom_session.json")
         assert cfg.log_file == root_dir / "log.err"
+
+    def test_preferences_file_json_and_env_precedence(self):
+        """Prefer IDAT_SYNC_PREFERENCES_FILE over config.json preferences_file."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root_dir = Path(tmpdir)
+            (root_dir / "config.json").write_text(
+                json.dumps({"preferences_file": "./json_prefs.json"}),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                cfg_json = load_config(root_dir)
+            with patch.dict(
+                os.environ,
+                {"IDAT_SYNC_PREFERENCES_FILE": "./env_prefs.json"},
+                clear=True,
+            ):
+                cfg_env = load_config(root_dir)
+
+        assert cfg_json.preferences_file == Path("./json_prefs.json")
+        assert cfg_env.preferences_file == Path("./env_prefs.json")
 
     def test_rejects_unknown_keys_and_invalid_json_types(self):
         """Reject invalid JSON roots, unknown keys, and bad field types."""

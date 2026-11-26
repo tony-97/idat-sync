@@ -8,11 +8,12 @@ from typing import TYPE_CHECKING, Any
 
 from idat_sync.application.ports import CredentialStoreError, IDATSyncError
 from idat_sync.ui.base import AppFrame
-from idat_sync.ui.error_format import format_ui_error
+from idat_sync.ui.error_format import format_ui_error_pair
 
 if TYPE_CHECKING:
     from idat_sync.application.auth_service import AuthService
     from idat_sync.ui.app import MainApp
+    from idat_sync.ui.messages import UiMessage
 
 _logger = logging.getLogger(__name__)
 
@@ -27,12 +28,13 @@ class LoginFrame(AppFrame):
         self.username = ""
         self.password = ""
         self.error = ""
+        self.error_msg: UiMessage | None = None
         self.is_login = False
         self._mfa_future: asyncio.Future[str] | None = None
         try:
             self.auth.logout()
         except CredentialStoreError as exc:
-            self.error = format_ui_error(exc)
+            self.error, self.error_msg = format_ui_error_pair(exc)
 
     def _set_is_login(self, value: bool) -> None:  # noqa: FBT001
         self.is_login = value
@@ -54,6 +56,7 @@ class LoginFrame(AppFrame):
             "view": "login",
             "username": self.username,
             "error": self.error,
+            "error_msg": self.error_msg,
             "is_login": self.is_login,
             "mfa_open": self.mfa_open,
         }
@@ -102,11 +105,12 @@ class LoginFrame(AppFrame):
         ):
             return
         self.error = ""
+        self.error_msg = None
         async with self._busy(self._set_is_login):
             try:
                 await self.auth.login(user, pwd, self.get_mfa_code)
             except IDATSyncError as exc:
                 _logger.error("Login error: %s", exc)  # noqa: TRY400
-                self.error = format_ui_error(exc)
+                self.error, self.error_msg = format_ui_error_pair(exc)
             else:
                 self.app.switch_to_sync()

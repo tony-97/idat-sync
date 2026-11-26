@@ -7,6 +7,7 @@ import {
   extColor,
   fileExt,
 } from "../format";
+import { t, tCount, tMessage, tRowStatus, tRowSubtitle } from "../i18n";
 import type { CourseNode, FileNode, FolderNode, RowStatus } from "../types";
 import { FileProgressBar } from "./FileProgressBar";
 import { Icon } from "./Icons";
@@ -37,31 +38,30 @@ function matchesFilter(file: FileNode, filter: FileFilter): boolean {
   }
 }
 
-interface StatusMeta {
-  label: string;
+interface StatusStyle {
   cls: string;
-  subtitle: string;
   spin?: boolean;
   ok?: boolean;
 }
 
-const STATUS_META: Partial<Record<RowStatus, StatusMeta>> = {
-  Synced: { label: "Up to date", cls: "pill ok", subtitle: "synced", ok: true },
-  Completed: { label: "Updated", cls: "pill ok", subtitle: "updated just now", ok: true },
-  Outdated: { label: "Outdated", cls: "pill warn", subtitle: "newer version online" },
-  New: { label: "New", cls: "pill new", subtitle: "not downloaded yet" },
-  Downloading: { label: "Downloading", cls: "pill acc", subtitle: "downloading", spin: true },
-  Failed: { label: "Failed", cls: "pill err", subtitle: "download failed" },
+const STATUS_STYLE: Partial<Record<RowStatus, StatusStyle>> = {
+  Synced: { cls: "pill ok", ok: true },
+  Completed: { cls: "pill ok", ok: true },
+  Outdated: { cls: "pill warn" },
+  New: { cls: "pill new" },
+  Downloading: { cls: "pill acc", spin: true },
+  Failed: { cls: "pill err" },
 };
 
-function getStatusMeta(status: RowStatus): StatusMeta {
-  return (
-    STATUS_META[status] ?? {
-      label: status,
-      cls: "pill mut",
-      subtitle: status.toLowerCase(),
-    }
-  );
+function getStatusMeta(status: RowStatus) {
+  const base = STATUS_STYLE[status];
+  return {
+    label: tRowStatus(status),
+    cls: base?.cls ?? "pill mut",
+    subtitle: tRowSubtitle(status),
+    spin: base?.spin,
+    ok: base?.ok,
+  };
 }
 
 const FileRow: Component<{ file: FileNode; flash: boolean }> = (props) => {
@@ -90,13 +90,13 @@ const FileRow: Component<{ file: FileNode; flash: boolean }> = (props) => {
         class="ext"
         style={{ "--c": extColor(props.file.name) }}
       >
-        {fileExt(props.file.name)}
+        {fileExt(props.file.name) || t("common.fileBadge")}
       </span>
       <div class="fi">
         <b title={props.file.name}>{props.file.name}</b>
         <small>{meta().subtitle}</small>
-        <Show when={props.file.status === "Failed" && props.file.error}>
-          <span class="ferr">{props.file.error}</span>
+        <Show when={props.file.status === "Failed" && (props.file.error_msg || props.file.error)}>
+          <span class="ferr">{tMessage(props.file.error_msg, props.file.error)}</span>
         </Show>
         <Show when={isDownloading()}>
           <FileProgressBar
@@ -152,15 +152,15 @@ const FolderBranch: Component<{
           <Icon name="chev" size={14} />
           <Icon name="folder" size={16} />
           <b title={compacted().label}>{compacted().label}</b>
-          <span class="fc">{allFiles().length} files</span>
+          <span class="fc">{tCount("course.fileCount", allFiles().length)}</span>
           <Show when={activeCount() > 0}>
             <span class="bdg acc">↓ {activeCount()}</span>
           </Show>
           <Show when={activeCount() === 0 && failedCount() > 0}>
-            <span class="bdg err">{failedCount()} failed</span>
+            <span class="bdg err">{t("course.statFailed", { count: failedCount() })}</span>
           </Show>
           <Show when={activeCount() === 0 && failedCount() === 0 && needCount() > 0}>
-            <span class="bdg warn">{needCount()} to update</span>
+            <span class="bdg warn">{t("course.toUpdate", { count: needCount() })}</span>
           </Show>
         </button>
 
@@ -216,8 +216,8 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
         fallback={
           <div class="empty">
             {appState.courses_loaded
-              ? "No courses found."
-              : "Loading enrolled courses…"}
+              ? t("course.noCourses")
+              : t("course.loadingCourses")}
           </div>
         }
       >
@@ -248,28 +248,28 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 onClick={() => callApi("sync_course", course().id)}
               >
                 <Icon name="dl" size={14} />
-                {appState.is_syncing ? "Syncing…" : "Sync course"}
+                {appState.is_syncing ? t("sync.syncing") : t("course.syncCourse")}
               </button>
               <div class="stats">
                 <span>
                   <i class="sd" />
-                  {syncedCount()} up to date
+                  {t("course.statUpToDate", { count: syncedCount() })}
                 </span>
                 <span>
                   <i class="sd warn" />
-                  {outdatedCount()} outdated
+                  {tCount("course.statOutdated", outdatedCount())}
                 </span>
                 <span>
                   <i class="sd new" />
-                  {newCount()} new
+                  {tCount("course.statNew", newCount())}
                 </span>
                 <Show when={failedCount() > 0}>
                   <span>
                     <i class="sd err" />
-                    {failedCount()} failed
+                    {t("course.statFailed", { count: failedCount() })}
                   </span>
                 </Show>
-                <span>{allFiles().length} discovered</span>
+                <span>{tCount("course.statDiscovered", allFiles().length)}</span>
               </div>
             </div>
 
@@ -279,28 +279,28 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 class={`chip${props.filter() === "all" ? " on" : ""}`}
                 onClick={() => props.onFilterChange("all")}
               >
-                All <em>{allFiles().length}</em>
+                {t("course.filterAll")} <em>{allFiles().length}</em>
               </button>
               <button
                 type="button"
                 class={`chip${props.filter() === "need" ? " on" : ""}`}
                 onClick={() => props.onFilterChange("need")}
               >
-                Needs update <em>{newCount() + outdatedCount()}</em>
+                {t("course.filterNeed")} <em>{newCount() + outdatedCount()}</em>
               </button>
               <button
                 type="button"
                 class={`chip${props.filter() === "sync" ? " on" : ""}${syncCount() > 0 ? " live" : ""}`}
                 onClick={() => props.onFilterChange("sync")}
               >
-                Syncing <em>{syncCount()}</em>
+                {t("course.filterSync")} <em>{syncCount()}</em>
               </button>
               <button
                 type="button"
                 class={`chip${props.filter() === "done" ? " on" : ""}`}
                 onClick={() => props.onFilterChange("done")}
               >
-                Updated <em>{syncedCount()}</em>
+                {t("course.filterDone")} <em>{syncedCount()}</em>
               </button>
               <Show when={failedCount() > 0}>
                 <button
@@ -308,7 +308,7 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                   class={`chip${props.filter() === "failed" ? " on" : ""}`}
                   onClick={() => props.onFilterChange("failed")}
                 >
-                  Failed <em>{failedCount()}</em>
+                  {t("course.filterFailed")} <em>{failedCount()}</em>
                 </button>
               </Show>
             </div>
@@ -319,10 +319,10 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 fallback={
                   <div class="empty">
                     {allFiles().length === 0
-                      ? 'No files discovered yet. Click "Sync course" to scan and download.'
+                      ? t("course.emptyNoFiles")
                       : props.filter() === "sync"
-                        ? "Nothing is downloading in this course right now."
-                        : "No files match this filter."}
+                        ? t("course.emptyDownloading")
+                        : t("course.emptyFilter")}
                   </div>
                 }
               >

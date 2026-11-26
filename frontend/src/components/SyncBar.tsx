@@ -1,5 +1,6 @@
 import { Show, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
+import { t, tCount, tMessage } from "../i18n";
 import { Icon } from "./Icons";
 
 interface SyncBarProps {
@@ -8,6 +9,9 @@ interface SyncBarProps {
 
 export const SyncBar: Component<SyncBarProps> = (props) => {
   const act = () => appState.activity;
+  const selectedCount = () => appState.courses.filter((c) => c.checked).length;
+  const statusText = () => tMessage(appState.status_msg, appState.status);
+  const errorText = () => tMessage(appState.error_msg, appState.error);
   const activeNames = () =>
     act()
       .downloading.map((f) => f.name)
@@ -27,17 +31,23 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
               <>
                 <div class="sbm">
                   <b>
-                    <Show when={appState.status === "Sync done."}>
+                    <Show
+                      when={
+                        appState.status_msg
+                          ? appState.status_msg.code === "sync_done"
+                          : appState.status === "Sync done."
+                      }
+                    >
                       <span class="ck">
                         <Icon name="check" size={15} />
                       </span>
                     </Show>
-                    {appState.status || "Ready to sync"}
+                    {statusText() || t("sync.ready")}
                   </b>
                   <span>
-                    {appState.courses.filter((c) => c.checked).length > 0
-                      ? `${appState.courses.filter((c) => c.checked).length} selected`
-                      : "Falls back to active term"}
+                    {selectedCount() > 0
+                      ? tCount("sync.selected", selectedCount())
+                      : t("sync.fallbackActiveTerm")}
                   </span>
                 </div>
                 <button
@@ -50,7 +60,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                   }}
                 >
                   <Icon name="dl" size={14} />
-                  Sync
+                  {t("sync.sync")}
                 </button>
               </>
             }
@@ -58,10 +68,12 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
             <div class="sbm">
               <b style={{ color: "var(--err)" }}>
                 <Icon name="alert" size={14} />
-                {appState.auth_expired ? "Credentials expired" : "Sync error"}
+                {appState.auth_expired
+                  ? t("sync.credentialsExpired")
+                  : t("sync.errorTitle")}
               </b>
-              <span class="sbn" title={appState.error}>
-                {appState.error}
+              <span class="sbn" title={errorText()}>
+                {errorText()}
               </span>
             </div>
             <Show
@@ -79,7 +91,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                         callApi("sync");
                       }}
                     >
-                      Retry
+                      {t("common.retry")}
                     </button>
                   }
                 >
@@ -91,7 +103,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                       callApi("retry_load");
                     }}
                   >
-                    Retry
+                    {t("common.retry")}
                   </button>
                 </Show>
               }
@@ -104,7 +116,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                   callApi("logout");
                 }}
               >
-                Sign out
+                {t("sidebar.logout")}
               </button>
             </Show>
           </Show>
@@ -114,11 +126,14 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
           <div class="sbt">
             <b>
               {act().downloading.length > 0
-                ? `Downloading ${act().downloading.length} file${act().downloading.length === 1 ? "" : "s"}`
-                : appState.status || "Syncing…"}
+                ? tCount("sync.downloadingCount", act().downloading.length)
+                : statusText() || t("sync.syncing")}
             </b>
             <span>
-              {act().queued.length} queued · {act().percent}%
+              {t("sync.queuedPercent", {
+                queued: act().queued.length,
+                percent: act().percent,
+              })}
             </span>
           </div>
           <div class="bar">
@@ -129,7 +144,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
               }}
             />
           </div>
-          <div class="sbn">{activeNames() || appState.status || "…"}</div>
+          <div class="sbn">{activeNames() || statusText() || "…"}</div>
         </div>
         <button
           type="button"
@@ -139,7 +154,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
             callApi("cancel_sync");
           }}
         >
-          Cancel
+          {t("sync.cancel")}
         </button>
       </Show>
       <span class="chev">
