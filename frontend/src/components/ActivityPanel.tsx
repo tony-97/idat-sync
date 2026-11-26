@@ -3,10 +3,9 @@ import { appState, callApi, progressById } from "../bridge";
 import {
   courseColor,
   extColor,
-  fileExt,
   formatSpeed,
 } from "../format";
-import { t, tCount, tMessage } from "../i18n";
+import { fileBadge, t, tCount, tMessage } from "../i18n";
 import { FileProgressBar } from "./FileProgressBar";
 import { Icon } from "./Icons";
 
@@ -110,7 +109,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                       class="ext"
                       style={{ "--c": extColor(item.name) }}
                     >
-                      {fileExt(item.name) || t("common.fileBadge")}
+                      {fileBadge(item.name)}
                     </span>
                     <div class="fi">
                       <b title={item.name}>{item.name}</b>
@@ -172,7 +171,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                       class="ext"
                       style={{ "--c": "var(--err)" }}
                     >
-                      {fileExt(item.name) || t("common.fileBadge")}
+                      {fileBadge(item.name)}
                     </span>
                     <div class="fi">
                       <b title={item.name}>{item.name}</b>

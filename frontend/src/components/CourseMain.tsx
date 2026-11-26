@@ -5,9 +5,15 @@ import {
   compactFolder,
   courseColor,
   extColor,
-  fileExt,
 } from "../format";
-import { t, tCount, tMessage, tRowStatus, tRowSubtitle } from "../i18n";
+import {
+  fileBadge,
+  t,
+  tCount,
+  tMessage,
+  tRowStatus,
+  tRowSubtitle,
+} from "../i18n";
 import type { CourseNode, FileNode, FolderNode, RowStatus } from "../types";
 import { FileProgressBar } from "./FileProgressBar";
 import { Icon } from "./Icons";
@@ -90,7 +96,7 @@ const FileRow: Component<{ file: FileNode; flash: boolean }> = (props) => {
         class="ext"
         style={{ "--c": extColor(props.file.name) }}
       >
-        {fileExt(props.file.name) || t("common.fileBadge")}
+        {fileBadge(props.file.name)}
       </span>
       <div class="fi">
         <b title={props.file.name}>{props.file.name}</b>

@@ -1,9 +1,9 @@
 import { createEffect, createSignal } from "solid-js";
 import { appState, callApi } from "../bridge";
+import { fileExt } from "../format";
 import type { Locale, RowStatus, UiMessage } from "../types";
 import {
   en,
-  type GenericMessageCode,
   type MessageKey,
   type MessagesDict,
   type UiKey,
@@ -12,16 +12,12 @@ import { es } from "./es";
 
 const DICTS: Record<Locale, MessagesDict> = { en, es };
 
+type StripSuffix<K, S extends string> = K extends `${infer Base}${S}`
+  ? Base
+  : never;
+
 export type PluralBase =
-  | "sidebar.courseCount"
-  | "sync.selected"
-  | "sync.downloadingCount"
-  | "course.statOutdated"
-  | "course.statNew"
-  | "course.statDiscovered"
-  | "course.fileCount"
-  | "activity.progressFiles"
-  | "activity.skippedFiles";
+  StripSuffix<UiKey, "_one"> & StripSuffix<UiKey, "_other">;
 
 export function detectLocale(): Locale {
   const lang = typeof navigator !== "undefined" ? navigator.language || "" : "";
@@ -74,8 +70,11 @@ export function tCount(
   count: number,
   params?: Record<string, string | number>,
 ): string {
-  const key = (count === 1 ? `${base}_one` : `${base}_other`) as UiKey;
-  return t(key, { count, ...params });
+  return t(count === 1 ? `${base}_one` : `${base}_other`, { count, ...params });
+}
+
+export function fileBadge(name: string): string {
+  return fileExt(name) || t("common.fileBadge");
 }
 
 export function tRowStatus(status: RowStatus): string {
@@ -86,13 +85,6 @@ export function tRowSubtitle(status: RowStatus): string {
   return DICTS[locale()].rowSubtitle[status] ?? "";
 }
 
-const GENERIC_FALLBACK_CODES: Record<GenericMessageCode, MessageKey> = {
-  credentials_expired: "credentials_expired_generic",
-  remote_http_error: "remote_http_error_generic",
-  remote_network_error: "remote_network_error_generic",
-  remote_service_error: "remote_service_error_generic",
-};
-
 export function tMessage(
   msg: UiMessage | null | undefined,
   fallback: string,
@@ -102,10 +94,11 @@ export function tMessage(
   let code: string = msg.code;
   const params: Record<string, string | number> = { ...(msg.params ?? {}) };
 
-  if (code === "files_failed" || code === "loaded_courses") {
-    code = `${code}_${params.count === 1 ? "one" : "other"}`;
-  } else if (!params.service && code in GENERIC_FALLBACK_CODES) {
-    code = GENERIC_FALLBACK_CODES[code as GenericMessageCode];
+  const pluralCode = `${code}_${params.count === 1 ? "one" : "other"}`;
+  if (pluralCode in dict) {
+    code = pluralCode;
+  } else if (!params.service && `${code}_generic` in dict) {
+    code = `${code}_generic`;
   }
 
   if (msg.cause) {
