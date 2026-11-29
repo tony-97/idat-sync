@@ -38,13 +38,38 @@ def _folder_dialog_type() -> Any:  # noqa: ANN401
     return webview.FileDialog.FOLDER
 
 
+def _android_system_theme() -> str | None:
+    if not is_android():
+        return None
+    try:
+        jnius = importlib.import_module("jnius")
+        activity = jnius.autoclass("org.kivy.android.PythonActivity").mActivity
+        config_cls = jnius.autoclass("android.content.res.Configuration")
+        night = (
+            activity.getResources().getConfiguration().uiMode
+            & config_cls.UI_MODE_NIGHT_MASK
+        )
+        if night == config_cls.UI_MODE_NIGHT_YES:
+            return "dark"
+        if night == config_cls.UI_MODE_NIGHT_NO:
+            return "light"
+    except Exception:
+        return None
+    return None
+
+
 def load_ui_html() -> str:
     """Load the bundled single-file SolidJS HTML UI asset."""
-    return (
+    html = (
         importlib.resources.files("idat_sync.ui")
         .joinpath("index.html")
         .read_text(encoding="utf-8")
     )
+    # shortcut: read once at startup (no live switch until restart);
+    # Android WebView ignores prefers-color-scheme under p4a's default theme.
+    if theme := _android_system_theme():
+        html = html.replace("<html", f'<html data-theme="{theme}"', 1)
+    return html
 
 
 class _JsApi:

@@ -2691,6 +2691,59 @@ class TestOpenFilePackaging(unittest.TestCase):
         html = app_module.load_ui_html()
         assert "open_file" in html
 
+    def test_load_ui_html_applies_android_system_theme(self):
+        """Inject data-theme on <html> from Android night mode; noop off-Android."""
+        night_mask = 0x30
+        night_yes = 0x20
+        night_no = 0x10
+
+        def make_jnius(ui_mode: int) -> MagicMock:
+            config = MagicMock(uiMode=ui_mode)
+            activity = MagicMock()
+            activity.getResources.return_value.getConfiguration.return_value = config
+            config_cls = MagicMock(
+                UI_MODE_NIGHT_MASK=night_mask,
+                UI_MODE_NIGHT_YES=night_yes,
+                UI_MODE_NIGHT_NO=night_no,
+            )
+            classes = {
+                "org.kivy.android.PythonActivity": MagicMock(mActivity=activity),
+                "android.content.res.Configuration": config_cls,
+            }
+            return MagicMock(autoclass=MagicMock(side_effect=classes.__getitem__))
+
+        # Desktop leaves <html> untouched so CSS prefers-color-scheme drives theme
+        with patch.object(app_module, "is_android", return_value=False):
+            desktop_html = app_module.load_ui_html()
+        assert 'data-theme="' not in desktop_html[:120]
+
+        # Android dark mode injects data-theme="dark"
+        with (
+            patch.object(app_module, "is_android", return_value=True),
+            patch.dict(sys.modules, {"jnius": make_jnius(night_yes | 0x01)}),
+        ):
+            dark_html = app_module.load_ui_html()
+        assert '<html data-theme="dark"' in dark_html[:120]
+
+        # Android light mode injects data-theme="light"
+        with (
+            patch.object(app_module, "is_android", return_value=True),
+            patch.dict(sys.modules, {"jnius": make_jnius(night_no | 0x01)}),
+        ):
+            light_html = app_module.load_ui_html()
+        assert '<html data-theme="light"' in light_html[:120]
+
+        # Android JNI failure falls back safely without data-theme
+        broken_jnius = MagicMock(
+            autoclass=MagicMock(side_effect=RuntimeError("jni unavailable"))
+        )
+        with (
+            patch.object(app_module, "is_android", return_value=True),
+            patch.dict(sys.modules, {"jnius": broken_jnius}),
+        ):
+            fallback_html = app_module.load_ui_html()
+        assert 'data-theme="' not in fallback_html[:120]
+
 
 if __name__ == "__main__":
     unittest.main()
