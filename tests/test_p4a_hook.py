@@ -1,0 +1,476 @@
+"""Tests for Android packaging configuration and python-for-android hook."""
+
+import ast
+import configparser
+import contextlib
+import importlib
+import importlib.machinery
+import importlib.util
+import io
+import sys
+import tarfile
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+from android import p4a_hook
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BUILDOZER_SPEC = REPO_ROOT / "buildozer.spec"
+SITE_PACKAGES = "_python_bundle/site-packages"
+_MINIMAL_ANCHORS: dict[str, bytes | None] = {
+    f"{SITE_PACKAGES}/office365/sharepoint/__init__.pyc": b"x",
+    f"{SITE_PACKAGES}/tzdata/zoneinfo/America/Lima": b"x",
+    f"{SITE_PACKAGES}/yt_dlp/extractor/sharepoint.pyc": b"x",
+}
+_SAMPLE_MANIFEST = (
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+    '    <application android:label="IDAT Sync">\n'
+    "    </application>\n"
+    "</manifest>\n"
+)
+
+
+def _make_bundle(
+    bundle_path: Path,
+    entries: dict[str, bytes | None],
+) -> None:
+    """Create a synthetic libpybundle.so tar.gz archive (None = DIRTYPE)."""
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(bundle_path, "w:gz") as tar:
+        for name, data in entries.items():
+            info = tarfile.TarInfo(name=name)
+            if data is None:
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+            else:
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+
+
+def _read_bundle_names(bundle_path: Path) -> set[str]:
+    """Return all member names inside a tar.gz archive."""
+    with tarfile.open(bundle_path, "r:gz") as tar:
+        return {m.name for m in tar.getmembers()}
+
+
+def _build_stdlib_zip() -> bytes:
+    """Create a synthetic stdlib.zip with kept and stripped entries."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for zname in (
+            "asyncio/__init__.pyc",
+            "zoneinfo/__init__.pyc",
+            "unittest/case.pyc",
+            "pydoc_data/topics.pyc",
+            "_pyrepl/readline.pyc",
+            "pdb.pyc",
+            "pydoc.pyc",
+            "turtle.pyc",
+            "doctest.pyc",
+        ):
+            zf.writestr(zname, b"z")
+    return buf.getvalue()
+
+
+class TestBuildozerSpec(unittest.TestCase):
+    """Verify buildozer.spec Kivyless sdl2 packaging configuration."""
+
+    def test_kivyless_sdl2_requirements_and_settings(self) -> None:
+        """buildozer.spec omits kivy, uses sdl2, and declares HTTP/runtime deps."""
+        parser = configparser.ConfigParser()
+        parser.read(BUILDOZER_SPEC, encoding="utf-8")
+        app = parser["app"]
+
+        assert app.get("p4a.bootstrap") == "sdl2"
+        assert app.get("android.archs") == "arm64-v8a"
+        assert app.get("p4a.hook") == "android/p4a_hook.py"
+
+        reqs = [r.strip() for r in app["requirements"].split(",") if r.strip()]
+        assert "kivy" not in reqs
+        for required in (
+            "python3",
+            "android",
+            "pyjnius",
+            "openssl",
+            "certifi",
+            "requests",
+            "urllib3",
+            "idna",
+            "charset-normalizer==3.3.2",
+            "pywebview",
+            "httpx",
+            "office365-rest-python-client>=3.3.1",
+            "yt-dlp",
+            "ffmpeg",
+            "tzdata",
+        ):
+            assert required in reqs
+
+
+class TestPrunePybundle(unittest.TestCase):
+    """Verify prune_pybundle filtering rules."""
+
+    def test_prunes_unused_office365_and_dead_bloat(self) -> None:
+        """Retain allowlisted office365 and tzdata; strip dead bloat."""
+        win_loader = "webview/lib/runtimes/win-x64/native/WebView2Loader.dll"
+        entries: dict[str, bytes | None] = {
+            **_MINIMAL_ANCHORS,
+            f"{SITE_PACKAGES}/office365/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/sharepoint/client_context.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/runtime/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/permissions/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/azure_env.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/logger.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/entity.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/directory/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/directory/applications/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/directory/applications/app_ids.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/directory/users/user.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/intune": None,
+            f"{SITE_PACKAGES}/office365/intune/device.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/security/alert.pyc": b"x",
+            f"{SITE_PACKAGES}/office365/teams/team.pyc": b"x",
+            f"{SITE_PACKAGES}/setuptools": None,
+            f"{SITE_PACKAGES}/setuptools/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/pkg_resources": None,
+            f"{SITE_PACKAGES}/pkg_resources/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/chardet": None,
+            f"{SITE_PACKAGES}/chardet/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/650fdafa2468af73c11f__mypyc.so": b"x",
+            f"{SITE_PACKAGES}/webview/lib/Microsoft.Web.WebView2.Core.dll": b"x",
+            f"{SITE_PACKAGES}/webview/lib/runtimes": None,
+            f"{SITE_PACKAGES}/{win_loader}": b"x",
+            f"{SITE_PACKAGES}/webview/platforms/android/app.pyc": b"x",
+            f"{SITE_PACKAGES}/share/man": None,
+            f"{SITE_PACKAGES}/share/man/man1/yt-dlp.1": b"x",
+            f"{SITE_PACKAGES}/yt_dlp-2025.0.dist-info/RECORD": b"x",
+            f"{SITE_PACKAGES}/yt_dlp-2025.0.dist-info/METADATA": b"x",
+            f"{SITE_PACKAGES}/charset_normalizer/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.pyc": b"x",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "libpybundle.so"
+            _make_bundle(bundle, entries)
+            p4a_hook.prune_pybundle(bundle)
+            kept = _read_bundle_names(bundle)
+
+        for expected in (
+            f"{SITE_PACKAGES}/office365/__init__.pyc",
+            f"{SITE_PACKAGES}/office365/sharepoint/client_context.pyc",
+            f"{SITE_PACKAGES}/office365/runtime/__init__.pyc",
+            f"{SITE_PACKAGES}/office365/permissions/__init__.pyc",
+            f"{SITE_PACKAGES}/office365/azure_env.pyc",
+            f"{SITE_PACKAGES}/office365/logger.pyc",
+            f"{SITE_PACKAGES}/office365/entity.pyc",
+            f"{SITE_PACKAGES}/office365/directory/__init__.pyc",
+            f"{SITE_PACKAGES}/office365/directory/applications/__init__.pyc",
+            f"{SITE_PACKAGES}/office365/directory/applications/app_ids.pyc",
+            f"{SITE_PACKAGES}/webview/platforms/android/app.pyc",
+            f"{SITE_PACKAGES}/yt_dlp-2025.0.dist-info/METADATA",
+            f"{SITE_PACKAGES}/charset_normalizer/__init__.pyc",
+            f"{SITE_PACKAGES}/tzdata/zoneinfo/America/Lima",
+        ):
+            assert expected in kept
+
+        for removed in (
+            f"{SITE_PACKAGES}/office365/directory/users/user.pyc",
+            f"{SITE_PACKAGES}/office365/intune",
+            f"{SITE_PACKAGES}/office365/intune/device.pyc",
+            f"{SITE_PACKAGES}/office365/security/alert.pyc",
+            f"{SITE_PACKAGES}/office365/teams/team.pyc",
+            f"{SITE_PACKAGES}/setuptools",
+            f"{SITE_PACKAGES}/setuptools/__init__.pyc",
+            f"{SITE_PACKAGES}/pkg_resources",
+            f"{SITE_PACKAGES}/pkg_resources/__init__.pyc",
+            f"{SITE_PACKAGES}/chardet",
+            f"{SITE_PACKAGES}/chardet/__init__.pyc",
+            f"{SITE_PACKAGES}/650fdafa2468af73c11f__mypyc.so",
+            f"{SITE_PACKAGES}/webview/lib/Microsoft.Web.WebView2.Core.dll",
+            f"{SITE_PACKAGES}/webview/lib/runtimes",
+            f"{SITE_PACKAGES}/{win_loader}",
+            f"{SITE_PACKAGES}/share/man",
+            f"{SITE_PACKAGES}/share/man/man1/yt-dlp.1",
+            f"{SITE_PACKAGES}/yt_dlp-2025.0.dist-info/RECORD",
+        ):
+            assert removed not in kept
+
+    def test_prunes_yt_dlp_extractors_and_injects_minimal_registry(self) -> None:
+        """Keep SharePointIE + GenericIE closure and inject _extractors.py."""
+        entries: dict[str, bytes | None] = {
+            **_MINIMAL_ANCHORS,
+            f"{SITE_PACKAGES}/yt_dlp/extractor/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/extractors.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/common.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/commonprotocols.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/generic.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/youtube/_base.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/lazy_extractors.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.pyc": b"old",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/tiktok.pyc": b"x",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "libpybundle.so"
+            _make_bundle(bundle, entries)
+            p4a_hook.prune_pybundle(bundle)
+            with tarfile.open(bundle, "r:gz") as tar:
+                kept = {m.name for m in tar.getmembers()}
+                injected = tar.extractfile(
+                    f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.py"
+                )
+                injected_text = (
+                    injected.read().decode("utf-8") if injected is not None else ""
+                )
+
+        for expected in (
+            f"{SITE_PACKAGES}/yt_dlp/extractor/__init__.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/extractors.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/common.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/commonprotocols.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/generic.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/sharepoint.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/youtube/_base.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.py",
+        ):
+            assert expected in kept
+
+        for removed in (
+            f"{SITE_PACKAGES}/yt_dlp/extractor/lazy_extractors.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/tiktok.pyc",
+        ):
+            assert removed not in kept
+
+        assert "SharePointIE" in injected_text
+        assert "GenericIE" in injected_text
+
+    def test_prunes_modules_and_repacks_stdlib_zip(self) -> None:
+        """Strip test/CJK .so modules and dev-only entries from stdlib.zip."""
+        abi = "cpython-314-aarch64-linux-android.so"
+        entries: dict[str, bytes | None] = {
+            **_MINIMAL_ANCHORS,
+            f"_python_bundle/modules/_testcapi.{abi}": b"x",
+            f"_python_bundle/modules/_ctypes_test.{abi}": b"x",
+            f"_python_bundle/modules/_codecs_jp.{abi}": b"x",
+            f"_python_bundle/modules/_codecs_kr.{abi}": b"x",
+            f"_python_bundle/modules/unicodedata.{abi}": b"x",
+            "_python_bundle/stdlib.zip": _build_stdlib_zip(),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "libpybundle.so"
+            _make_bundle(bundle, entries)
+            p4a_hook.prune_pybundle(bundle)
+            with tarfile.open(bundle, "r:gz") as tar:
+                kept = {m.name for m in tar.getmembers()}
+                stdlib_member = tar.extractfile("_python_bundle/stdlib.zip")
+                assert stdlib_member is not None
+                with zipfile.ZipFile(io.BytesIO(stdlib_member.read()), "r") as zf:
+                    stdlib_kept = set(zf.namelist())
+
+        assert f"_python_bundle/modules/unicodedata.{abi}" in kept
+        for removed_mod in (
+            f"_python_bundle/modules/_testcapi.{abi}",
+            f"_python_bundle/modules/_ctypes_test.{abi}",
+            f"_python_bundle/modules/_codecs_jp.{abi}",
+            f"_python_bundle/modules/_codecs_kr.{abi}",
+        ):
+            assert removed_mod not in kept
+
+        assert "asyncio/__init__.pyc" in stdlib_kept
+        assert "zoneinfo/__init__.pyc" in stdlib_kept
+        for removed_std in (
+            "unittest/case.pyc",
+            "pydoc_data/topics.pyc",
+            "_pyrepl/readline.pyc",
+            "pdb.pyc",
+            "pydoc.pyc",
+            "turtle.pyc",
+            "doctest.pyc",
+        ):
+            assert removed_std not in stdlib_kept
+
+    def test_missing_runtime_anchor_raises_and_preserves_original(self) -> None:
+        """Raise RuntimeError without overwriting original when anchor is missing."""
+        entries = {
+            f"{SITE_PACKAGES}/office365/sharepoint/__init__.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/sharepoint.pyc": b"x",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "libpybundle.so"
+            _make_bundle(bundle, entries)
+            original_bytes = bundle.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "tzdata/"):
+                p4a_hook.prune_pybundle(bundle)
+            assert bundle.read_bytes() == original_bytes
+
+
+class TestBeforeApkAssemble(unittest.TestCase):
+    """Verify before_apk_assemble manifest injection, pruning, and errors."""
+
+    def test_injects_manifest_prunes_idempotently_and_keeps_native_libs(self) -> None:
+        """Repeated runs emit valid XML, keep sibling .so libs, and prune bundle."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "src/main/AndroidManifest.xml"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(_SAMPLE_MANIFEST, encoding="utf-8")
+            libs = root / "libs/arm64-v8a"
+            libs.mkdir(parents=True, exist_ok=True)
+            sdl_so = libs / "libSDL2_ttf.so"
+            sqlite_so = libs / "libsqlite3.so"
+            sdl_so.write_bytes(b"sdl-ttf")
+            sqlite_so.write_bytes(b"sqlite3")
+
+            bundle = libs / "libpybundle.so"
+            _make_bundle(
+                bundle,
+                {
+                    **_MINIMAL_ANCHORS,
+                    f"{SITE_PACKAGES}/office365/intune/device.pyc": b"x",
+                    f"{SITE_PACKAGES}/yt_dlp/extractor/tiktok.pyc": b"x",
+                },
+            )
+
+            with contextlib.chdir(root):
+                p4a_hook.before_apk_assemble(object())
+                p4a_hook.before_apk_assemble(object())
+
+            parsed = ET.fromstring(manifest.read_text(encoding="utf-8"))  # noqa: S314
+            providers = parsed.findall("./application/provider")
+            assert len(providers) == 1
+            ns = "{http://schemas.android.com/apk/res/android}"
+            assert (
+                providers[0].attrib[f"{ns}name"]
+                == "androidx.core.content.FileProvider"
+            )
+            assert (
+                providers[0].attrib[f"{ns}authorities"]
+                == "${applicationId}.fileprovider"
+            )
+            assert sdl_so.read_bytes() == b"sdl-ttf"
+            assert sqlite_so.read_bytes() == b"sqlite3"
+            kept = _read_bundle_names(bundle)
+            assert f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.py" in kept
+            assert f"{SITE_PACKAGES}/office365/intune/device.pyc" not in kept
+            assert f"{SITE_PACKAGES}/yt_dlp/extractor/tiktok.pyc" not in kept
+
+    def test_missing_libpybundle_raises_runtime_error(self) -> None:
+        """Fail loudly if no libpybundle.so is found under Gradle dir."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = root / "src/main/AndroidManifest.xml"
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(
+                "<manifest><application></application></manifest>",
+                encoding="utf-8",
+            )
+            with (
+                contextlib.chdir(root),
+                self.assertRaisesRegex(RuntimeError, "libpybundle.so"),
+            ):
+                p4a_hook.before_apk_assemble(object())
+
+
+def _is_extractor_name(name: str) -> bool:
+    """Return whether a module name belongs to yt_dlp.extractor."""
+    return name == "yt_dlp.extractor" or name.startswith("yt_dlp.extractor.")
+
+
+def _find_spec_safe(name: str) -> importlib.machinery.ModuleSpec | None:
+    """Resolve a module spec, returning None when a parent is not a package."""
+    try:
+        return importlib.util.find_spec(name)
+    except ModuleNotFoundError:
+        return None
+
+
+def _collect_extractor_imports(spec: importlib.machinery.ModuleSpec) -> list[str]:
+    """Return yt_dlp.extractor.* module candidates imported by spec."""
+    assert spec.origin is not None
+    tree = ast.parse(Path(spec.origin).read_text(encoding="utf-8"))
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            found.extend(
+                alias.name
+                for alias in node.names
+                if _is_extractor_name(alias.name)
+            )
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                rel = "." * node.level + (node.module or "")
+                target = importlib.util.resolve_name(rel, spec.parent or "")
+            else:
+                target = node.module or ""
+            if _is_extractor_name(target):
+                found.append(target)
+                found.extend(
+                    f"{target}.{alias.name}"
+                    for alias in node.names
+                    if alias.name != "*"
+                )
+    return found
+
+
+def _trace_yt_dlp_extractor_closure(seeds: tuple[str, ...]) -> set[str]:
+    """Trace transitive yt_dlp.extractor.* imports from seed modules via AST."""
+    visited: set[str] = set()
+    queue = list(seeds)
+    while queue:
+        mod = queue.pop()
+        if mod in visited:
+            continue
+        spec = _find_spec_safe(mod)
+        if spec is None or spec.origin is None or not spec.origin.endswith(".py"):
+            continue
+        visited.add(mod)
+        queue.extend(
+            target
+            for target in _collect_extractor_imports(spec)
+            if target not in visited
+        )
+    return visited
+
+
+class TestLiveDependencyContract(unittest.TestCase):
+    """Verify hook allowlists cover installed office365 and yt_dlp imports."""
+
+    def test_office365_allowlist_covers_sharepoint_imports(self) -> None:
+        """Every office365.* module imported by SharePoint classes is allowlisted."""
+        importlib.import_module("idat_sync.infrastructure.sharepoint_client")
+        importlib.import_module("idat_sync.infrastructure.sharepoint_adapter")
+        imported = [
+            name
+            for name, mod in sys.modules.items()
+            if mod is not None
+            and (name == "office365" or name.startswith("office365."))
+        ]
+        assert imported
+        disallowed = [
+            name
+            for name in imported
+            if not p4a_hook.is_allowed_office365_module(name)
+        ]
+        assert disallowed == []
+
+    def test_yt_dlp_allowlist_covers_sharepoint_and_generic_closure(self) -> None:
+        """Transitive yt_dlp.extractor imports of SharePointIE/GenericIE are allowed."""
+        closure = _trace_yt_dlp_extractor_closure(
+            ("yt_dlp.extractor.sharepoint", "yt_dlp.extractor.generic")
+        )
+        assert "yt_dlp.extractor.sharepoint" in closure
+        assert "yt_dlp.extractor.generic" in closure
+        assert any(mod.startswith("yt_dlp.extractor.youtube.") for mod in closure)
+        disallowed = [
+            mod
+            for mod in sorted(closure)
+            if not p4a_hook.is_allowed_yt_dlp_extractor_module(mod)
+        ]
+        assert disallowed == []
+
+
+if __name__ == "__main__":
+    unittest.main()

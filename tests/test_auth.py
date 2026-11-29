@@ -12,7 +12,6 @@ import tempfile
 import threading
 import types
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2695,43 +2694,6 @@ class TestOpenFilePackaging(unittest.TestCase):
         xml_text = paths_xml.read_text(encoding="utf-8")
         assert "external-path" in xml_text
         assert "files-path" in xml_text
-
-    def test_p4a_hook_injects_valid_fileprovider_xml(self):
-        """Assert android/p4a_hook.py injects a valid <provider> into <application>."""
-        root = Path(__file__).resolve().parents[1]
-        hook_path = root / "android" / "p4a_hook.py"
-        spec = importlib.util.spec_from_file_location("p4a_hook", hook_path)
-        assert spec
-        assert spec.loader
-        hook = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(hook)
-
-        sample_manifest = (
-            '<?xml version="1.0" encoding="utf-8"?>\n'
-            '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
-            '    <application android:label="IDAT Sync">\n'
-            "    </application>\n"
-            "</manifest>\n"
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = Path(tmp) / "AndroidManifest.xml"
-            manifest.write_text(sample_manifest, encoding="utf-8")
-            with patch.object(hook, "MANIFEST_PATH", manifest):
-                hook.before_apk_assemble(None)
-                hook.before_apk_assemble(None)
-
-            parsed = ET.fromstring(manifest.read_text(encoding="utf-8"))  # noqa: S314
-            providers = parsed.findall("./application/provider")
-            assert len(providers) == 1
-            ns = "{http://schemas.android.com/apk/res/android}"
-            assert (
-                providers[0].attrib[f"{ns}name"]
-                == "androidx.core.content.FileProvider"
-            )
-            assert (
-                providers[0].attrib[f"{ns}authorities"]
-                == "${applicationId}.fileprovider"
-            )
 
     def test_bundled_html_wires_open_file(self):
         """Assert the compiled SolidJS bundle wires the open_file JS API call."""
