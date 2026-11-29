@@ -3,6 +3,7 @@
 [![Build Windows](https://img.shields.io/github/actions/workflow/status/tony-97/idat-sync/build_and_deploy.yml?label=Windows&logo=windows&logoColor=white)](https://github.com/tony-97/idat-sync/actions/workflows/build_and_deploy.yml)
 [![Build Linux](https://img.shields.io/github/actions/workflow/status/tony-97/idat-sync/build_and_deploy.yml?label=Linux&logo=linux&logoColor=white)](https://github.com/tony-97/idat-sync/actions/workflows/build_and_deploy.yml)
 [![Build macOS](https://img.shields.io/github/actions/workflow/status/tony-97/idat-sync/build_and_deploy.yml?label=macOS&logo=apple&logoColor=white)](https://github.com/tony-97/idat-sync/actions/workflows/build_and_deploy.yml)
+[![Build Android](https://img.shields.io/github/actions/workflow/status/tony-97/idat-sync/build_and_deploy.yml?label=Android&logo=android&logoColor=white)](https://github.com/tony-97/idat-sync/actions/workflows/build_and_deploy.yml)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/tony-97/idat-sync/blob/main/colab.ipynb)
 
 [![Latest Release](https://img.shields.io/github/v/release/tony-97/idat-sync?label=Release&logo=github)](https://github.com/tony-97/idat-sync/releases/latest)
@@ -10,113 +11,95 @@
 [![License: MIT](https://img.shields.io/github/license/tony-97/idat-sync?label=License)](LICENSE)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 
-idat-sync automatiza la descarga y organización del material de tus cursos (Moodle, SharePoint/OneDrive) y las grabaciones de clase. Está pensado para evitar la tarea tediosa de abrir muchos enlaces, crear carpetas manualmente y perder tiempo buscando archivos dispersos.
+Baja y ordena en carpetas locales todo el material de tus cursos de IDAT (Moodle, SharePoint y OneDrive) junto con las grabaciones de clase, para no tener que abrir veinte pestañas cada semana ni buscar archivos sueltos.
 
-## ¿Qué hace?
+![Pantalla principal de idat-sync](screenshots/sync_progress.png)
 
-- Descarga y organiza automáticamente los archivos por curso y módulos.
-- Descarga grabaciones de video (cuando aun están accesibles) y las guarda en la estructura del curso.
-- Interfaz gráfica simple para seleccionar carpeta de sincronización y ver el progreso.
+## Qué hace
+
+- Descarga los archivos de Moodle y SharePoint/OneDrive respetando la estructura de cada curso, sus secciones, tareas y avisos (estos últimos se guardan en HTML).
+- Baja las grabaciones de clase mientras sigan disponibles y las deja en la carpeta `Grabaciones` del curso.
+- Si vuelves a sincronizar, salta lo que ya tienes al día y solo descarga lo nuevo o modificado.
+- Te deja elegir el ciclo actual, otros ciclos o cursos puntuales, ver el progreso archivo por archivo y abrir lo descargado desde la app.
+- Recuerda tu sesión, carpeta de destino, tema (claro/oscuro) e idioma (español/inglés).
 
 ## Descargar
 
-Descarga la última versión desde [GitHub Releases](https://github.com/tony-97/idat-sync/releases/latest):
+Baja la última versión desde [GitHub Releases](https://github.com/tony-97/idat-sync/releases/latest):
 
-| Sistema Operativo | Archivo                                                                                                        | Notas                                          |
-| ----------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| **Windows**       | [`idat_sync-Windows.exe`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-Windows.exe) | Ejecutable portable, no requiere instalación   |
-| **Linux**         | [`idat_sync-Linux`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-Linux)             | Dar permisos de ejecución antes de usar        |
-| **macOS**         | [`idat_sync-macOS.dmg`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-macOS.dmg)     | Aplicación sin firmar, ver instrucciones abajo |
+| Plataforma | Archivo | Notas |
+| ---------- | ------- | ----- |
+| **Windows** | [`idat_sync-Windows.exe`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-Windows.exe) | Portable, no necesita instalación |
+| **Linux** | [`idat_sync-Linux`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-Linux) | Dale permisos antes de abrirlo (`chmod +x`) |
+| **macOS** | [`idat_sync-macOS.dmg`](https://github.com/tony-97/idat-sync/releases/latest/download/idat_sync-macOS.dmg) | Sin firmar, mira la nota de abajo |
+| **Android** | Archivo `.apk` en [Releases](https://github.com/tony-97/idat-sync/releases/latest) | Android 7+ (`arm64-v8a`), guarda en `Download/idat-sync` |
 
-### macOS (aplicación sin firmar)
+### Nota para macOS
 
-Al ser una aplicación sin firmar, macOS bloqueará su ejecución por defecto. Sigue estos pasos:
+Como la app no está firmada con cuenta de Apple Developer, macOS la bloquea al abrirla. Monta el `.dmg`, arrastra `idat_sync.app` a **Aplicaciones** y quítale la cuarentena desde la Terminal:
 
-1. **Monta el DMG** haciendo doble clic en `idat_sync-macOS.dmg` y arrastra la app a la carpeta **Aplicaciones**.
+```shell
+xattr -cr /Applications/idat_sync.app
+```
 
-2. **Elimina el atributo de cuarentena** abriendo la Terminal y ejecutando:
-
-   ```shell
-   xattr -cr /Applications/idat_sync.app
-   ```
-
-3. **Abre la aplicación** normalmente desde Aplicaciones.
-
-## Instalación (desde código fuente)
-
-1. **Requisitos**
-
-   > - Python 3.12+
-   > - [ffmpeg](https://www.ffmpeg.org/)
-
-2. **Instalar el paquete:**
-   ```shell
-   pip install git+https://github.com/tony-97/idat-sync
-   ```
-3. **Instalar dependencias del sistema para WebKitGTK (solo en Linux):**
-   ```shell
-   sudo apt install python3-gi gir1.2-webkit2-4.1
-   ```
+Después ya debería abrir normal desde Aplicaciones.
 
 ## Cómo usar
 
-1. Una vez instalado, simplemente ejecuta el siguiente comando en tu terminal para abrir la aplicación:
-   ```shell
-   idat_sync
-   ```
-2. En la ventana:
-   - Ingresa tu codigo de alumno y contraseña.
+1. Abre la app (o ejecuta `idat_sync` si la instalaste con `pip`).
+2. Inicia sesión con tu código de alumno o correo institucional y tu contraseña. Si tu cuenta tiene verificación en dos pasos, te pedirá el código de 6 dígitos.
+3. Elige la carpeta donde quieres guardar tus cursos (en Android usa `Download/idat-sync`).
+4. Marca los cursos que quieras bajar (por defecto selecciona los del ciclo actual) y pulsa **Sincronizar**.
 
-     ![Login](screenshots/login.png)
+<p align="center">
+  <img src="screenshots/login.png" alt="Inicio de sesión" width="360" />
+  <img src="screenshots/mfa.png" alt="Verificación en dos pasos" width="360" />
+</p>
 
-   - Completa la autenticación de dos factores (2FA) con el código recibido en tu dispositivo móvil.
+Cuando tu sesión expire con el tiempo, la app te avisa para volver a entrar sin perder tu configuración ni los archivos que ya bajaste.
 
-     ![2FA](screenshots/mfa.png)
+## Google Colab, Drive y NotebookLM
 
-   - Una vez que cargue la ventana principal, selecciona la carpeta de destino para tus archivos.
-   - Haz clic en el botón **"Sync"** para iniciar el proceso. Podrás ver el progreso en la misma ventana.
-     ![Progress](screenshots/sync_progress.png)
+Si prefieres no instalar nada en tu PC, o quieres armar un cuaderno en [NotebookLM](https://notebooklm.google.com/) con todo el material de un curso, abre [`colab.ipynb`](colab.ipynb) desde el botón *Open In Colab* de arriba.
 
-3. Los archivos se descargarán y organizarán en la carpeta que seleccionaste.
+El notebook descarga el curso que elijas a `drive/MyDrive/sync/`, convierte los `.html` a PDF y extrae el audio en MP3 de las grabaciones. Al terminar imprime dos bloques de enlaces de Google Drive:
 
-## Google Colab + Google Drive + NotebookLM
+- `Recordings`: los MP3 de las clases, para bajarlos y subirlos a NotebookLM.
+- `Links`: los PDF y demás documentos del curso, listos para importar directo desde Drive.
 
-Si no quieres instalar nada localmente, puedes ejecutar **idat-sync** directamente desde Google Colab. El notebook [`colab.ipynb`](colab.ipynb) sincroniza el material de tus cursos a tu Google Drive y genera enlaces listos para importar en [NotebookLM](https://notebooklm.google.com/).
+Solo ejecuta las celdas en orden: la primera instala dependencias, la segunda conecta tu Google Drive y muestra el formulario de login/2FA, y la tercera te deja escoger el curso y sincronizarlo.
 
-### ¿Qué incluye?
+> Ojo: como Colab corre desde IPs de datacenter, a veces Microsoft bloquea el inicio de sesión temporalmente. Si te pasa, intenta de nuevo un rato después.
 
-| Funcionalidad              | Descripción                                                              |
-| -------------------------- | ------------------------------------------------------------------------ |
-| 📥 Sincronización a Drive  | Descarga todo el material del curso seleccionado a `drive/MyDrive/sync/` |
-| 🎥 Extracción de audio     | Convierte las grabaciones de video a MP3 automáticamente                 |
-| 📄 Conversión HTML → PDF   | Transforma los contenidos HTML del curso a PDF para mejor lectura        |
-| 🔗 Enlaces de Google Drive | Genera enlaces compartibles de cada archivo para importar a NotebookLM   |
-
-### Pasos
-
-1. **Abre el notebook** haciendo clic en el badge _Open In Colab_ de arriba.
-2. **Ejecuta la primera celda** para instalar las dependencias (`idat-sync`, `moviepy`, WebKitGTK/`xvfb`, `weasyprint`).
-3. **Autoriza el acceso a Google Drive** cuando se te solicite.
-4. **Ingresa tu código MFA** en la consola de Colab cuando el script lo pida.
-5. **Selecciona el curso** de la lista que aparecerá en la salida.
-6. **Espera a que finalice** la sincronización. Al terminar, el script mostrará dos bloques de enlaces:
-   - **🎧 Recordings** — enlaces a los archivos de audio (MP3) para descargar e importar manualmente a NotebookLM.
-   - **📎 Links** — enlaces a documentos (PDF, archivos del curso) que se pueden importar directamente a NotebookLM desde Google Drive.
-
-> Puedes usar los enlaces generados para crear un notebook en [NotebookLM](https://notebooklm.google.com/) con todo el material de un curso y hacer consultas con IA sobre el contenido.
-
-## Capturas de pantalla
-
-### Estructura del material sincronizado
+## Cómo quedan las carpetas
 
 ![Lista de cursos](screenshots/result_folder.png)
 
-![Estructura del material sincronizado](screenshots/result_folder3.png) ![Estructura del material sincronizado](screenshots/result_folder2.png)
+![Estructura de un curso](screenshots/result_folder2.png) ![Detalle de evaluaciones y bibliografía](screenshots/result_folder3.png)
+
+## Instalar desde código fuente
+
+Necesitas Python 3.12+ y [ffmpeg](https://www.ffmpeg.org/) en tu `PATH` (se usa para descargar las grabaciones).
+
+En Windows o macOS:
+
+```shell
+pip install git+https://github.com/tony-97/idat-sync
+```
+
+En Linux (Debian/Ubuntu) hacen falta las librerías de WebKitGTK y el extra `linux`:
+
+```shell
+sudo apt install python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libcairo2-dev
+pip install "idat-sync[linux] @ git+https://github.com/tony-97/idat-sync"
+```
+
+Una vez instalado, ábrelo con:
+
+```shell
+idat_sync
+```
 
 ## TODO
 
-- [ ] Archivo de configuración usando la libreria platformdirs.
-- [ ] Versión mobil.
-- [ ] Opción para seleccionar cursos específicos para sincronizar.
-- [ ] Descargar los contenidos html en pdf.
-- [ ] Handle auth expiration.
+- [ ] Exportar los contenidos HTML a PDF desde la app (por ahora solo lo hace el notebook de Colab).
