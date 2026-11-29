@@ -197,7 +197,8 @@ def _write_pruned_tar(bundle_path: Path, tmp_path: Path) -> set[str]:
     kept_names: set[str] = set()
     with (
         tarfile.open(bundle_path, "r:gz") as src,
-        tarfile.open(tmp_path, "w:gz") as dst,
+        # Android's jtar AssetExtract only parses USTAR prefix/name, not PAX headers.
+        tarfile.open(tmp_path, "w:gz", format=tarfile.USTAR_FORMAT) as dst,
     ):
         for member in src.getmembers():
             if not _should_keep_member(member.name):

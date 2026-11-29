@@ -3,6 +3,7 @@
 import ast
 import configparser
 import contextlib
+import gzip
 import importlib
 import importlib.machinery
 import importlib.util
@@ -40,7 +41,7 @@ def _make_bundle(
 ) -> None:
     """Create a synthetic libpybundle.so tar.gz archive (None = DIRTYPE)."""
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(bundle_path, "w:gz") as tar:
+    with tarfile.open(bundle_path, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
         for name, data in entries.items():
             info = tarfile.TarInfo(name=name)
             if data is None:
@@ -49,6 +50,27 @@ def _make_bundle(
             else:
                 info.size = len(data)
                 tar.addfile(info, io.BytesIO(data))
+
+
+def _read_jtar_headers(bundle_path: Path) -> list[tuple[str, str]]:
+    """Parse raw 512-byte USTAR headers the same way Android's jtar does."""
+    headers: list[tuple[str, str]] = []
+    with gzip.open(bundle_path, "rb") as stream:
+        while True:
+            block = stream.read(512)
+            if len(block) < 512 or not any(block):
+                break
+            name = block[0:100].split(b"\x00", 1)[0].decode("ascii")
+            size_raw = block[124:136].split(b"\x00", 1)[0].strip()
+            size = int(size_raw, 8) if size_raw else 0
+            linkflag = chr(block[156])
+            prefix = block[345:500].split(b"\x00", 1)[0].decode("ascii")
+            full_name = f"{prefix}/{name}" if prefix else name
+            headers.append((linkflag, full_name))
+            padded = ((size + 511) // 512) * 512
+            if padded:
+                stream.read(padded)
+    return headers
 
 
 def _read_bundle_names(bundle_path: Path) -> set[str]:
@@ -311,6 +333,23 @@ class TestPrunePybundle(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "tzdata/"):
                 p4a_hook.prune_pybundle(bundle)
             assert bundle.read_bytes() == original_bytes
+
+    def test_preserves_ustar_format_for_paths_over_100_bytes(self) -> None:
+        """Emit USTAR headers without PAX records so Android jtar keeps long paths."""
+        long_path = (
+            f"{SITE_PACKAGES}/office365/sharepoint/permissions/roles/definitions/"
+            "creation_information.pyc"
+        )
+        assert len(long_path) > 100
+        entries: dict[str, bytes | None] = {**_MINIMAL_ANCHORS, long_path: b"x"}
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "libpybundle.so"
+            _make_bundle(bundle, entries)
+            p4a_hook.prune_pybundle(bundle)
+            headers = _read_jtar_headers(bundle)
+
+        assert all(flag not in ("x", "g", "L", "K") for flag, _ in headers)
+        assert long_path in {name for _, name in headers}
 
 
 class TestBeforeApkAssemble(unittest.TestCase):
