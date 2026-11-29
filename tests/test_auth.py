@@ -844,7 +844,7 @@ class TestLoginFrame(unittest.TestCase):
         asyncio.run(exercise_mfa())
 
 
-class _SyncStubMaster:
+class _SyncStubMaster:  # pylint: disable=too-many-instance-attributes
     """Minimal app stub for pure-Python SyncFrame tests."""
 
     def __init__(self, window: object | None = None) -> None:
@@ -854,6 +854,7 @@ class _SyncStubMaster:
         self.progress_payloads: list[dict[str, object]] = []
         self.opened_paths: list[Path] = []
         self.open_error: OSError | None = None
+        self.sync_folder = ""
 
     def switch_to_login(self) -> None:
         """Count transitions to LoginFrame."""
@@ -870,6 +871,10 @@ class _SyncStubMaster:
     def pick_folder(self) -> str:
         """Simulate a cancelled desktop dialog."""
         return ""
+
+    def set_sync_folder(self, path: str) -> None:
+        """Record sync folder updates."""
+        self.sync_folder = path
 
     def open_path(self, path: Path) -> None:
         """Record opened paths or raise a configured OSError."""
@@ -958,7 +963,10 @@ class TestSyncFrame(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             creds_file = Path(tmpdir) / "session.json"
             creds_file.write_text('{"token": "tok"}', encoding="utf-8")
-            config = SyncConfig(session_file=creds_file)
+            config = SyncConfig(
+            session_file=creds_file,
+            preferences_file=Path(tmpdir) / "preferences.json",
+        )
             creds: Credentials = {
                 "token": "tok",
                 "sharepoint_storage_state": {"cookies": [], "origins": []},
@@ -1141,7 +1149,10 @@ class TestSyncFrame(unittest.TestCase):
             "sharepoint_storage_state": {"cookies": []},
         }
         with tempfile.TemporaryDirectory() as tmpdir:
-            config = SyncConfig(session_file=Path(tmpdir) / "missing_credentials.json")
+            config = SyncConfig(
+                session_file=Path(tmpdir) / "missing_credentials.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
 
             mock_window = MagicMock()
             mock_window.create_file_dialog.return_value = ("/chosen/sync/dir",)
@@ -1276,7 +1287,10 @@ class TestSyncFrame(unittest.TestCase):
 
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
-                cfg = SyncConfig(session_file=Path(tmpdir) / "missing_session.json")
+                cfg = SyncConfig(
+                    session_file=Path(tmpdir) / "missing_session.json",
+                    preferences_file=Path(tmpdir) / "preferences.json",
+                )
                 mock_window = MagicMock()
                 app = MainApp(config=cfg, window=mock_window)
                 try:
@@ -1304,7 +1318,10 @@ class TestSyncFrame(unittest.TestCase):
         """Select initial frame from credentials, switch views, and push JSON state."""
         with tempfile.TemporaryDirectory() as tmpdir:
             creds_path = Path(tmpdir) / "credentials.json"
-            cfg = SyncConfig(session_file=creds_path)
+            cfg = SyncConfig(
+                session_file=creds_path,
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
             mock_window = MagicMock()
             app = MainApp(config=cfg, window=mock_window)
             try:
@@ -1380,7 +1397,10 @@ class TestSyncFrame(unittest.TestCase):
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
                 creds_path = Path(tmpdir) / "credentials.json"
-                cfg = SyncConfig(session_file=creds_path)
+                cfg = SyncConfig(
+                session_file=creds_path,
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
                 mock_window = MagicMock()
                 real_auth = AuthService(
                     moodle_auth=FakeMoodleTokenPort("tok"),
@@ -1420,7 +1440,10 @@ class TestSyncFrame(unittest.TestCase):
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
                 creds_path = Path(tmpdir) / "credentials.json"
-                cfg = SyncConfig(session_file=creds_path)
+                cfg = SyncConfig(
+                session_file=creds_path,
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
                 real_auth = AuthService(
                     moodle_auth=FakeMoodleTokenPort("tok"),
                     sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),
@@ -1454,7 +1477,10 @@ class TestSyncFrame(unittest.TestCase):
     def test_main_app_run_starts_webview_with_bundled_html_and_ua(self):  # pylint: disable=too-many-locals
         """Load bundled index.html via importlib.resources and start webview."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            cfg = SyncConfig(session_file=Path(tmpdir) / "missing_credentials.json")
+            cfg = SyncConfig(
+                session_file=Path(tmpdir) / "missing_credentials.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
             app = MainApp(config=cfg)
             expected_html = (
                 importlib.resources.files("idat_sync.ui")
@@ -2521,7 +2547,10 @@ class TestMainAppOpenPath(unittest.TestCase):
             '{"cookies": [{"name": "a"}], "origins": []}}',
             encoding="utf-8",
         )
-        config = SyncConfig(session_file=creds_file)
+        config = SyncConfig(
+            session_file=creds_file,
+            preferences_file=Path(tmpdir) / "preferences.json",
+        )
         app = app_module.MainApp(config)
         self.addCleanup(app.loop.close)
         return app
@@ -2726,6 +2755,78 @@ class TestOpenFilePackaging(unittest.TestCase):
         ):
             fallback_html = app_module.load_ui_html()
         assert 'data-theme="' not in fallback_html[:120]
+        # Persisted theme overrides Android system theme and injects on desktop
+        with (
+            patch.object(app_module, "is_android", return_value=True),
+            patch.dict(sys.modules, {"jnius": make_jnius(night_yes | 0x01)}),
+        ):
+            override_html = app_module.load_ui_html(theme="light")
+        assert '<html data-theme="light"' in override_html[:120]
+
+        with patch.object(app_module, "is_android", return_value=False):
+            desktop_dark = app_module.load_ui_html(theme="dark")
+        assert '<html data-theme="dark"' in desktop_dark[:120]
+
+    def test_pick_folder_uses_saved_sync_folder_when_directory_exists(self):
+        """Desktop pick_folder starts at sync_folder if it exists, else Path.home()."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            existing_dir = Path(tmpdir) / "existing"
+            existing_dir.mkdir()
+            missing_dir = Path(tmpdir) / "missing"
+            cfg = SyncConfig(
+                session_file=Path(tmpdir) / "session.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
+            mock_window = MagicMock()
+            mock_window.create_file_dialog.return_value = None
+            fake_webview = types.SimpleNamespace(
+                FileDialog=types.SimpleNamespace(FOLDER=20)
+            )
+            app = MainApp(config=cfg, window=mock_window)
+            self.addCleanup(app.loop.close)
+
+            with (
+                patch.object(app_module, "is_android", return_value=False),
+                patch.dict(sys.modules, {"webview": fake_webview}),
+            ):
+                app.pick_folder()
+                assert mock_window.create_file_dialog.call_args.kwargs[
+                    "directory"
+                ] == str(Path.home())
+
+                app.set_sync_folder(str(existing_dir))
+                app.pick_folder()
+                assert mock_window.create_file_dialog.call_args.kwargs[
+                    "directory"
+                ] == str(existing_dir)
+
+                app.set_sync_folder(str(missing_dir))
+                app.pick_folder()
+                assert mock_window.create_file_dialog.call_args.kwargs[
+                    "directory"
+                ] == str(Path.home())
+
+    def test_main_app_run_passes_persisted_theme_to_load_ui_html(self):
+        """MainApp.run() passes self.theme to load_ui_html."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = SyncConfig(
+                session_file=Path(tmpdir) / "session.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
+            app = MainApp(config=cfg)
+            app.set_theme("dark")
+            fake_window = MagicMock()
+            fake_webview = MagicMock()
+            fake_webview.create_window.return_value = fake_window
+
+            with (
+                patch.object(app_module, "is_android", return_value=False),
+                patch.dict(sys.modules, {"webview": fake_webview}),
+            ):
+                app.run()
+
+            html_arg = fake_webview.create_window.call_args.kwargs["html"]
+            assert '<html data-theme="dark"' in html_arg[:120]
 
 
 if __name__ == "__main__":

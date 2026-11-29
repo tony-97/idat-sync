@@ -1,4 +1,5 @@
 export type Locale = "en" | "es";
+export type Theme = "light" | "dark";
 
 export type MessageCode =
   | "auth_mfa"
@@ -134,6 +135,7 @@ export interface FileProgressPayload {
 export interface AppState {
   view: "login" | "sync" | "";
   locale: Locale | "";
+  theme: Theme | "";
   username: string;
   is_login: boolean;
   mfa_open: boolean;
@@ -153,6 +155,7 @@ export interface AppState {
 export interface PywebviewApi {
   get_state(): Promise<Partial<AppState>> | Partial<AppState>;
   set_locale(locale: Locale): Promise<void> | void;
+  set_theme(theme: Theme): Promise<void> | void;
   login(username: string, password: string): Promise<void> | void;
   submit_mfa(code: string): Promise<void> | void;
   cancel_mfa(): Promise<void> | void;

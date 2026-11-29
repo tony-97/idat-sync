@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -21,9 +22,12 @@ from idat_sync.ui.base import AppFrame
 from idat_sync.ui.login_frame import LoginFrame
 from idat_sync.ui.preferences import (
     LocaleSetting,
+    Preferences,
+    ThemeSetting,
     is_supported_locale,
-    load_locale,
-    save_locale,
+    is_supported_theme,
+    load_preferences,
+    save_preferences,
 )
 from idat_sync.ui.sync_frame import SyncFrame
 
@@ -58,7 +62,7 @@ def _android_system_theme() -> str | None:
     return None
 
 
-def load_ui_html() -> str:
+def load_ui_html(theme: ThemeSetting = "") -> str:
     """Load the bundled single-file SolidJS HTML UI asset."""
     html = (
         importlib.resources.files("idat_sync.ui")
@@ -67,8 +71,9 @@ def load_ui_html() -> str:
     )
     # shortcut: read once at startup (no live switch until restart);
     # Android WebView ignores prefers-color-scheme under p4a's default theme.
-    if theme := _android_system_theme():
-        html = html.replace("<html", f'<html data-theme="{theme}"', 1)
+    resolved_theme = theme if is_supported_theme(theme) else _android_system_theme()
+    if resolved_theme:
+        html = html.replace("<html", f'<html data-theme="{resolved_theme}"', 1)
     return html
 
 
@@ -105,6 +110,10 @@ class _JsApi:
     def set_locale(self, locale: str) -> None:
         """Persist and apply a supported UI locale ('en' or 'es')."""
         self._call_on_loop(self._app.set_locale, locale)
+
+    def set_theme(self, theme: str) -> None:
+        """Persist and apply a supported UI theme ('light' or 'dark')."""
+        self._call_on_loop(self._app.set_theme, theme)
 
     def login(self, username: str, password: str) -> None:
         """Start an async login attempt on the active LoginFrame."""
@@ -190,7 +199,7 @@ class MainApp:
         """Initialize event loop, auth service, and initial frame."""
         self.loop = asyncio.new_event_loop()
         self.config = config
-        self.locale: LocaleSetting = load_locale(self.config.preferences_file)
+        self._preferences: Preferences = load_preferences(self.config.preferences_file)
         self.auth = create_auth_service(self.config)
         self.window = window
         self._frame: AppFrame | None = None
@@ -201,6 +210,21 @@ class MainApp:
             self.switch_to_login()
 
     @property
+    def locale(self) -> LocaleSetting:
+        """Return the active persisted UI locale setting."""
+        return self._preferences.locale
+
+    @property
+    def theme(self) -> ThemeSetting:
+        """Return the active persisted UI theme setting."""
+        return self._preferences.theme
+
+    @property
+    def sync_folder(self) -> str:
+        """Return the active persisted sync folder path."""
+        return self._preferences.sync_folder
+
+    @property
     def active_frame(self) -> AppFrame | None:
         """Return the currently active component controller."""
         return self._frame
@@ -209,15 +233,48 @@ class MainApp:
         """Serialize the active component controller's state for the frontend."""
         state = self._frame.to_dict() if self._frame is not None else {}
         state["locale"] = self.locale
+        state["theme"] = self.theme
         return state
+
+    def _update_preferences(
+        self,
+        *,
+        sync_folder: str | None = None,
+        theme: ThemeSetting | None = None,
+        locale: LocaleSetting | None = None,
+    ) -> None:
+        updated = self._preferences
+        if sync_folder is not None:
+            updated = replace(updated, sync_folder=sync_folder)
+        if theme is not None:
+            updated = replace(updated, theme=theme)
+        if locale is not None:
+            updated = replace(updated, locale=locale)
+        self._preferences = updated
+        save_preferences(self.config.preferences_file, self._preferences)
 
     def set_locale(self, locale: str) -> None:
         """Persist and apply a supported UI locale, ignoring invalid values."""
         if not is_supported_locale(locale):
             return
-        self.locale = locale
-        save_locale(self.config.preferences_file, locale)
+        self._update_preferences(locale=locale)
         self.push_state()
+
+    def set_theme(self, theme: str) -> None:
+        """Persist and apply a supported UI theme, ignoring invalid values."""
+        if not is_supported_theme(theme):
+            return
+        self._update_preferences(theme=theme)
+        self.push_state()
+
+    def set_sync_folder(self, path: str) -> None:
+        """Persist a non-empty sync folder path without pushing state."""
+        if not isinstance(path, str):
+            return
+        cleaned = path.strip()
+        if not cleaned:
+            return
+        self._update_preferences(sync_folder=cleaned)
 
     def push_state(self) -> None:
         """Push the current JSON state snapshot to any attached WebView window."""
@@ -245,9 +302,16 @@ class MainApp:
                 / "Download"
                 / "idat-sync"
             )
+        initial_dir = str(Path.home())
+        if self.sync_folder:
+            try:
+                if Path(self.sync_folder).is_dir():
+                    initial_dir = self.sync_folder
+            except OSError:
+                pass
         selected = self.window.create_file_dialog(
             _folder_dialog_type(),
-            directory=str(Path.home()),
+            directory=initial_dir,
         )
         if not selected:
             return ""
@@ -285,7 +349,12 @@ class MainApp:
     def switch_to_sync(self) -> None:
         """Switch the active view to SyncFrame when Credentials exist."""
         if credentials := self.auth.get_credentials():
-            frame = SyncFrame(self, credentials=credentials, config=self.config)
+            frame = SyncFrame(
+                self,
+                credentials=credentials,
+                config=self.config,
+                folder_path=self.sync_folder,
+            )
             self._frame = frame
             self.push_state()
             if self.loop.is_running():
@@ -331,7 +400,7 @@ class MainApp:
             if self.window is None:
                 self.window = webview.create_window(
                     "IDAT Sync",
-                    html=load_ui_html(),
+                    html=load_ui_html(theme=self.theme),
                     js_api=_JsApi(self),
                     width=1100,
                     height=720,

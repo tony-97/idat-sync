@@ -5,9 +5,9 @@ import {
   collectFiles,
   courseColor,
   groupCoursesByTerm,
-  toggleTheme,
 } from "../format";
 import { t, tCount, tRowStatus } from "../i18n";
+import { toggleTheme } from "../theme";
 import type { CourseNode, RowStatus } from "../types";
 import { Icon } from "./Icons";
 import { LocaleToggle } from "./LocaleToggle";

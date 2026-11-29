@@ -1,7 +1,7 @@
 import { Show, createSignal, type Component, type JSX } from "solid-js";
 import { appState, callApi } from "../bridge";
-import { toggleTheme } from "../format";
 import { t, tMessage } from "../i18n";
+import { toggleTheme } from "../theme";
 import { Icon, Spinner } from "./Icons";
 import { LocaleToggle } from "./LocaleToggle";
 import { Button } from "./ui/Button";

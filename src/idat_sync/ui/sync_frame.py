@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from idat_sync.application.events import (
@@ -20,9 +21,11 @@ from idat_sync.application.events import (
 from idat_sync.application.ports import (
     Credentials,
     CredentialsExpiredError,
+    FileSystemError,
     IDATSyncError,
 )
 from idat_sync.bootstrap import create_sync_service
+from idat_sync.config import is_android
 from idat_sync.domain.course import Course, get_course_term, get_in_progress_course_ids
 from idat_sync.ui.base import AppFrame
 from idat_sync.ui.course_tree import CourseTree, RowStatus
@@ -31,7 +34,6 @@ from idat_sync.ui.messages import UiText, ui_message
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
 
     from idat_sync.application.sync_service import IDATSync
     from idat_sync.config import SyncConfig
@@ -49,6 +51,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         app: MainApp,
         credentials: Credentials,
         config: SyncConfig,
+        folder_path: str = "",
     ) -> None:
         """Initialize sync state and empty course tree."""
         super().__init__(app)
@@ -59,13 +62,14 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         self.in_progress_ids: set[int] = set()
         self.selected_course_ids: set[int] = set()
         self.courses_loaded = False
-        self.folder_path = ""
+        self.folder_path = folder_path
         self.status = "Loading courses..."
         self.status_msg: UiMessage | None = ui_message("loading_courses")
         self.error = ""
         self.error_msg: UiMessage | None = None
         self.auth_expired = False
         self.is_syncing = False
+        self._checking_sync_folder = False
         self._cancel_requested = False
         self._sync_task: asyncio.Task[Any] | None = None
         self.course_tree = CourseTree()
@@ -112,8 +116,10 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         }
 
     def set_folder_path(self, path: str) -> None:
-        """Set the target local sync directory path."""
+        """Set and persist the target local sync directory path."""
         self.folder_path = path
+        if self.app is not None:
+            self.app.set_sync_folder(path)
         self._notify()
 
     def browse_folder(self) -> str:
@@ -413,9 +419,33 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self._set_status("Sync done.", "sync_done")
         self._notify()
 
+    async def _check_desktop_sync_folder(self, path: str) -> bool:
+        if is_android():
+            return True
+        self._checking_sync_folder = True
+        try:
+            is_dir = await asyncio.to_thread(Path(path).is_dir)
+        except OSError as exc:
+            _logger.error("Sync folder check failed for %s: %s", path, exc)  # noqa: TRY400
+            self._set_error_status(
+                FileSystemError(f"Sync folder is inaccessible: '{path}'")
+            )
+            return False
+        finally:
+            self._checking_sync_folder = False
+        if not is_dir:
+            _logger.error("Sync folder does not exist: %s", path)
+            self._set_error_status(
+                FileSystemError(f"Sync folder does not exist: '{path}'")
+            )
+            return False
+        return True
+
     async def _execute_sync(self, target_ids: set[int] | None) -> None:
         path = self.folder_path.strip()
-        if not path or self.is_syncing:
+        if not path or self.is_syncing or self._checking_sync_folder:
+            return
+        if not await self._check_desktop_sync_folder(path) or self.is_syncing:
             return
         targets: list[Course] | None = None
         if self.courses_loaded:

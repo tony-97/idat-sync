@@ -21,6 +21,7 @@ const EMPTY_ACTIVITY: ActivitySnapshot = {
 const INITIAL_STATE: AppState = {
   view: "",
   locale: "",
+  theme: "",
   username: "",
   is_login: false,
   mfa_open: false,
@@ -47,6 +48,7 @@ function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
   return {
     view: raw.view ?? "",
     locale: raw.locale ?? "",
+    theme: raw.theme ?? "",
     username: raw.username ?? "",
     is_login: Boolean(raw.is_login),
     mfa_open: Boolean(raw.mfa_open),

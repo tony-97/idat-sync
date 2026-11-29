@@ -13,9 +13,11 @@ import { CourseMain, type FileFilter } from "./components/CourseMain";
 import { Sidebar } from "./components/Sidebar";
 import { SyncBar } from "./components/SyncBar";
 import { useLocaleSync } from "./i18n";
+import { useThemeSync } from "./theme";
 
 export const App: Component = () => {
   useLocaleSync();
+  useThemeSync();
   const [activeCourseId, setActiveCourseId] = createSignal<number | null>(null);
   const [filter, setFilter] = createSignal<FileFilter>("all");
   const [closedFolders, setClosedFolders] = createSignal<Record<string, boolean>>({});

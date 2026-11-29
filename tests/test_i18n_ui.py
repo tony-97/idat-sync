@@ -40,7 +40,13 @@ from idat_sync.ui.error_format import (
     ui_message,
 )
 from idat_sync.ui.login_frame import LoginFrame
-from idat_sync.ui.preferences import save_locale
+from idat_sync.ui.preferences import (
+    SUPPORTED_THEMES,
+    Preferences,
+    is_supported_theme,
+    load_preferences,
+    save_preferences,
+)
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
@@ -50,6 +56,151 @@ _CREDS: Credentials = {
     "token": "tok",
     "sharepoint_storage_state": {"cookies": []},
 }
+
+
+class TestPreferences(unittest.TestCase):
+    """Test unified Preferences model, auto-creation, repair, and saving."""
+
+    def test_defaults_and_supported_themes(self):
+        """Preferences defaults to empty strings and is frozen."""
+        prefs = Preferences()
+        assert not prefs.sync_folder
+        assert not prefs.theme
+        assert not prefs.locale
+        assert frozenset({"light", "dark"}) == SUPPORTED_THEMES
+        assert is_supported_theme("light")
+        assert is_supported_theme("dark")
+        assert not is_supported_theme("")
+        assert not is_supported_theme("neon")
+
+    def test_save_preferences_writes_utf8_indented_and_strips_folder(self):
+        """save_preferences trims sync_folder and writes UTF-8 indent=2 JSON."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "nested" / "preferences.json"
+            save_preferences(
+                path,
+                Preferences(
+                    sync_folder="  /Cursos/Educación  ",
+                    theme="dark",
+                    locale="es",
+                ),
+            )
+            raw_text = path.read_text(encoding="utf-8")
+            assert "Educación" in raw_text
+            assert json.loads(raw_text) == {
+                "sync_folder": "/Cursos/Educación",
+                "theme": "dark",
+                "locale": "es",
+            }
+
+    def test_save_preferences_rejects_invalid_values(self):
+        """save_preferences warns and skips writing when any field is invalid."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            for bad in (
+                Preferences(locale="fr"),  # type: ignore[arg-type]
+                Preferences(theme="neon"),  # type: ignore[arg-type]
+                Preferences(sync_folder=123),  # type: ignore[arg-type]
+            ):
+                with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
+                    save_preferences(path, bad)
+                assert not path.exists()
+
+    def test_save_preferences_logs_warning_on_oserror(self):
+        """save_preferences logs a warning without raising on write OSError."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            with (
+                patch.object(Path, "write_text", side_effect=OSError("disk full")),
+                self.assertLogs("idat_sync.ui.preferences", level="WARNING"),
+            ):
+                save_preferences(path, Preferences(locale="en"))
+
+    def test_load_preferences_auto_creates_when_missing(self):
+        """Missing preferences.json logs warning, creates file, returns defaults."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
+                prefs = load_preferences(path)
+            assert prefs == Preferences()
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "sync_folder": "",
+                "theme": "",
+                "locale": "",
+            }
+
+    def test_load_preferences_resets_corrupt_or_non_object(self):
+        """Malformed JSON, unreadable file, or non-object resets to defaults."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            for bad_content in ("{not-json", "[]", '"str"', "123"):
+                path.write_text(bad_content, encoding="utf-8")
+                with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
+                    prefs = load_preferences(path)
+                assert prefs == Preferences()
+                assert json.loads(path.read_text(encoding="utf-8")) == {
+                    "sync_folder": "",
+                    "theme": "",
+                    "locale": "",
+                }
+
+            with (
+                patch.object(Path, "read_text", side_effect=OSError("unreadable")),
+                self.assertLogs("idat_sync.ui.preferences", level="WARNING"),
+            ):
+                prefs = load_preferences(path)
+            assert prefs == Preferences()
+
+    def test_load_preferences_repairs_partial_and_legacy_objects(self):
+        """Valid fields stay; missing/invalid heal to ''; extra keys dropped."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            path.write_text('{"locale": "es"}', encoding="utf-8")
+            prefs = load_preferences(path)
+            assert prefs == Preferences(sync_folder="", theme="", locale="es")
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "sync_folder": "",
+                "theme": "",
+                "locale": "es",
+            }
+
+            path.write_text(
+                json.dumps(
+                    {
+                        "locale": "es",
+                        "theme": "neon",
+                        "sync_folder": "  /Cursos/Educación  ",
+                        "extra": 1,
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
+                repaired = load_preferences(path)
+            assert repaired == Preferences(
+                sync_folder="/Cursos/Educación", theme="", locale="es"
+            )
+            assert json.loads(path.read_text(encoding="utf-8")) == {
+                "sync_folder": "/Cursos/Educación",
+                "theme": "",
+                "locale": "es",
+            }
+
+    def test_load_preferences_does_not_rewrite_already_normalized_file(self):
+        """Already valid normalized 3-key JSON is not rewritten on load."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "preferences.json"
+            save_preferences(
+                path,
+                Preferences(sync_folder="/nonexistent/ok", theme="light", locale="en"),
+            )
+            with patch.object(Path, "write_text") as write_mock:
+                prefs = load_preferences(path)
+            assert prefs == Preferences(
+                sync_folder="/nonexistent/ok", theme="light", locale="en"
+            )
+            write_mock.assert_not_called()
 
 
 class TestLocalePreferences(unittest.TestCase):
@@ -90,7 +241,9 @@ class TestLocalePreferences(unittest.TestCase):
 
             assert app.get_state()["locale"] == "es"
             assert json.loads(cfg.preferences_file.read_text(encoding="utf-8")) == {
-                "locale": "es"
+                "sync_folder": "",
+                "theme": "",
+                "locale": "es",
             }
             window.evaluate_js.assert_called_once()
 
@@ -108,8 +261,6 @@ class TestLocalePreferences(unittest.TestCase):
             assert not app_corrupt.get_state()["locale"]
 
             for bad_payload in (
-                "{}",
-                '{"locale": ""}',
                 '{"locale": "fr"}',
                 '{"locale": null}',
                 '{"locale": 0}',
@@ -130,23 +281,63 @@ class TestLocalePreferences(unittest.TestCase):
             app = self._make_app(cfg, window=window)
             window.reset_mock()
 
-            for invalid in ("fr", "", None, 123, ["es"], {"locale": "es"}):
-                app.set_locale(invalid)  # type: ignore[arg-type]
+            with patch.object(Path, "write_text") as write_mock:
+                for invalid in ("fr", "", None, 123, ["es"], {"locale": "es"}):
+                    app.set_locale(invalid)  # type: ignore[arg-type]
 
             assert not app.locale
-            assert not cfg.preferences_file.exists()
+            write_mock.assert_not_called()
             window.evaluate_js.assert_not_called()
 
-    def test_save_locale_ignores_invalid_locale(self):
-        """save_locale refuses to persist unsupported values directly."""
+    def test_persist_and_reload_theme_and_sync_folder(self):
+        """Persist theme via _JsApi.set_theme and sync_folder via set_sync_folder."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "preferences.json"
-            with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
-                save_locale(path, "fr")  # type: ignore[arg-type]
-            assert not path.exists()
+            cfg = self._make_config(Path(tmpdir))
+            window = MagicMock()
+            app = self._make_app(cfg, window=window)
+            window.reset_mock()
+
+            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api.set_locale("es")
+            js_api.set_theme("dark")
+            app.set_sync_folder("  /path/Educación  ")
+
+            assert app.get_state()["theme"] == "dark"
+            assert app.sync_folder == "/path/Educación"
+            assert json.loads(cfg.preferences_file.read_text(encoding="utf-8")) == {
+                "sync_folder": "/path/Educación",
+                "theme": "dark",
+                "locale": "es",
+            }
+            assert window.evaluate_js.call_count == 2  # set_locale + set_theme only
+
+            reloaded = self._make_app(cfg)
+            assert reloaded.locale == "es"
+            assert reloaded.theme == "dark"
+            assert reloaded.sync_folder == "/path/Educación"
+            assert reloaded.get_state()["theme"] == "dark"
+
+    def test_invalid_theme_and_sync_folder_are_ignored(self):
+        """Ignore unsupported themes and blank/non-string sync_folder values."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = self._make_config(Path(tmpdir))
+            window = MagicMock()
+            app = self._make_app(cfg, window=window)
+            window.reset_mock()
+
+            with patch.object(Path, "write_text") as write_mock:
+                for invalid_theme in ("sepia", "", None, 123, ["dark"]):
+                    app.set_theme(invalid_theme)  # type: ignore[arg-type]
+                for invalid_folder in ("", "   ", None, 123):
+                    app.set_sync_folder(invalid_folder)  # type: ignore[arg-type]
+
+            assert not app.theme
+            assert not app.sync_folder
+            write_mock.assert_not_called()
+            window.evaluate_js.assert_not_called()
 
     def test_write_oserror_logs_warning_and_updates_in_memory(self):
-        """Log warning on write OSError and update locale in memory."""
+        """Log warning on write OSError and update locale/theme in memory."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -157,11 +348,50 @@ class TestLocalePreferences(unittest.TestCase):
                 self.assertLogs("idat_sync.ui.preferences", level="WARNING"),
             ):
                 app.set_locale("es")
+                app.set_theme("dark")
 
             assert app.get_state()["locale"] == "es"
+            assert app.get_state()["theme"] == "dark"
             assert app.active_frame is not None
             assert not app.active_frame.error
-            window.evaluate_js.assert_called_once()
+            assert window.evaluate_js.call_count == 2
+
+    def test_sync_folder_restored_across_restart_and_logout(self):
+        """SyncFrame restores sync_folder across restart and do_logout()."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cfg = self._make_config(root)
+            cfg.session_file.write_text(json.dumps(_CREDS), encoding="utf-8")
+
+            app = self._make_app(cfg, window=MagicMock())
+            assert isinstance(app.active_frame, SyncFrame)
+            app.set_locale("es")
+            app.set_theme("dark")
+            app.active_frame.set_folder_path(str(root / "Cursos"))
+            assert app.sync_folder == str(root / "Cursos")
+
+            # Restart MainApp with existing credentials
+            restarted = self._make_app(cfg, window=MagicMock())
+            assert isinstance(restarted.active_frame, SyncFrame)
+            assert restarted.active_frame.folder_path == str(root / "Cursos")
+            assert restarted.get_state()["folder_path"] == str(root / "Cursos")
+
+            # Logout must preserve sync_folder, theme, and locale
+            asyncio.run(restarted.active_frame.do_logout())
+            assert restarted.sync_folder == str(root / "Cursos")
+            assert restarted.theme == "dark"
+            assert restarted.locale == "es"
+            assert json.loads(cfg.preferences_file.read_text(encoding="utf-8")) == {
+                "sync_folder": str(root / "Cursos"),
+                "theme": "dark",
+                "locale": "es",
+            }
+
+            # Re-authenticate and switch back to SyncFrame
+            cfg.session_file.write_text(json.dumps(_CREDS), encoding="utf-8")
+            restarted.switch_to_sync()
+            assert isinstance(restarted.active_frame, SyncFrame)
+            assert restarted.active_frame.folder_path == str(root / "Cursos")
 
 
 class TestUiErrorMessages(unittest.TestCase):
@@ -493,6 +723,139 @@ class TestSyncFrameMessages(unittest.TestCase):
             state = frame.to_dict()
             assert state["error"] == "Could not open file"
             assert state["error_msg"] == {"code": "open_file_error"}
+
+    def _make_tracked_sync_service(self) -> tuple[MagicMock, list[int]]:
+        course = Course(id=1, name="Course 1")
+        calls: list[int] = []
+
+        async def track_sync(_root, _courses):
+            calls.append(1)
+            yield CourseSyncCompleted(course=course, error=None)
+
+        return self._make_service([course], track_sync), calls
+
+    def test_desktop_sync_fails_fast_when_folder_missing(self):
+        """Desktop do_sync and sync_course fail fast when sync_folder is missing."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            cfg = SyncConfig(
+                session_file=root / "session.json",
+                preferences_file=root / "preferences.json",
+                log_file=root / "log.err",
+            )
+            cfg.session_file.write_text(json.dumps(_CREDS), encoding="utf-8")
+            app = app_module.MainApp(cfg, window=MagicMock())
+            self.addCleanup(app.loop.close)
+
+            missing = root / "deleted_cursos"
+            service, sync_calls = self._make_tracked_sync_service()
+            frame = SyncFrame(app, _CREDS, cfg)
+            with patch(
+                "idat_sync.ui.sync_frame.create_sync_service",
+                new=AsyncMock(return_value=service),
+            ):
+                asyncio.run(frame.load_idat_sync(_CREDS))
+                frame.set_folder_path(str(missing))
+                rows_before = frame.to_dict()["courses"]
+
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
+                    asyncio.run(frame.do_sync())
+                    assert not sync_calls
+                    assert not missing.exists()
+                    assert frame.to_dict()["courses"] == rows_before
+                    assert (
+                        frame.error
+                        == "Could not access local folder. Check log.err for details."
+                    )
+                    assert frame.error_msg == {
+                        "code": "with_log_hint",
+                        "params": {"log_file": "log.err"},
+                        "cause": {"code": "fs_read_error"},
+                    }
+
+                    asyncio.run(frame.sync_course(1))
+                    assert not sync_calls
+                    assert frame.folder_path == str(missing)
+                    assert json.loads(
+                        cfg.preferences_file.read_text(encoding="utf-8")
+                    )["sync_folder"] == str(missing)
+
+    def test_desktop_sync_fails_fast_on_is_dir_oserror(self):
+        """Desktop pre-check catches OSError from Path.is_dir() and fails fast."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            frame, _ = self._make_frame(tmpdir)
+            service, sync_calls = self._make_tracked_sync_service()
+            with patch(
+                "idat_sync.ui.sync_frame.create_sync_service",
+                new=AsyncMock(return_value=service),
+            ):
+                asyncio.run(frame.load_idat_sync(_CREDS))
+                frame.set_folder_path(tmpdir)
+                with (
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                    patch.object(Path, "is_dir", side_effect=OSError("unmounted")),
+                ):
+                    asyncio.run(frame.do_sync())
+            assert not sync_calls
+            assert frame.error_msg == {
+                "code": "with_log_hint",
+                "params": {"log_file": "log.err"},
+                "cause": {"code": "fs_read_error"},
+            }
+
+    def test_android_sync_skips_missing_folder_precheck(self):
+        """Android skips desktop is_dir() pre-check and proceeds to sync_courses()."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            frame, _ = self._make_frame(tmpdir)
+            service, sync_calls = self._make_tracked_sync_service()
+            with patch(
+                "idat_sync.ui.sync_frame.create_sync_service",
+                new=AsyncMock(return_value=service),
+            ):
+                asyncio.run(frame.load_idat_sync(_CREDS))
+                frame.set_folder_path(str(Path(tmpdir) / "Download" / "idat-sync"))
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=True):
+                    asyncio.run(frame.do_sync())
+            assert len(sync_calls) == 1
+            assert not frame.error
+
+    def test_desktop_sync_prevents_reentrant_calls_during_folder_check(self):
+        """Concurrent do_sync calls during desktop is_dir() run sync_courses once."""
+
+        async def exercise() -> None:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                frame, _ = self._make_frame(tmpdir)
+                service, sync_calls = self._make_tracked_sync_service()
+                entered = asyncio.Event()
+                release = asyncio.Event()
+                loop = asyncio.get_running_loop()
+
+                def slow_is_dir(_self: Path) -> bool:
+                    loop.call_soon_threadsafe(entered.set)
+                    fut = asyncio.run_coroutine_threadsafe(release.wait(), loop)
+                    fut.result(timeout=2.0)
+                    return True
+
+                with patch(
+                    "idat_sync.ui.sync_frame.create_sync_service",
+                    new=AsyncMock(return_value=service),
+                ):
+                    await frame.load_idat_sync(_CREDS)
+                    frame.set_folder_path(tmpdir)
+                    with (
+                        patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                        patch.object(Path, "is_dir", slow_is_dir),
+                    ):
+                        first = asyncio.create_task(frame.do_sync())
+                        await asyncio.wait_for(entered.wait(), timeout=2.0)
+                        second = asyncio.create_task(frame.do_sync())
+                        await asyncio.sleep(0)
+                        release.set()
+                        await asyncio.gather(first, second)
+
+                assert len(sync_calls) == 1
+
+        asyncio.run(exercise())
 
 
 if __name__ == "__main__":
