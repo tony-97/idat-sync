@@ -1,3 +1,7 @@
+<p>
+  <img src="src/idat_sync/ui/icon.png" alt="idat-sync" width="64" />
+</p>
+
 # idat-sync
 
 [![Build Windows](https://img.shields.io/github/actions/workflow/status/tony-97/idat-sync/build_and_deploy.yml?label=Windows&logo=windows&logoColor=white)](https://github.com/tony-97/idat-sync/actions/workflows/build_and_deploy.yml)

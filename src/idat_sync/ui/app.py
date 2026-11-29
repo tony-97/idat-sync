@@ -62,6 +62,23 @@ def _android_system_theme() -> str | None:
     return None
 
 
+def _icon_resource_name() -> str | None:
+    if is_android():
+        return None
+    return "icon.ico" if sys.platform == "win32" else "icon.png"
+
+
+def _start_webview(webview: Any) -> None:  # noqa: ANN401
+    start_kwargs: dict[str, Any] = {"user_agent": WEBVIEW_USER_AGENT}
+    with contextlib.ExitStack() as stack:
+        if icon_name := _icon_resource_name():
+            resource = importlib.resources.files("idat_sync.ui").joinpath(icon_name)
+            icon_path = stack.enter_context(importlib.resources.as_file(resource))
+            if icon_path.is_file():
+                start_kwargs["icon"] = str(icon_path)
+        webview.start(**start_kwargs)
+
+
 def load_ui_html(theme: ThemeSetting = "") -> str:
     """Load the bundled single-file SolidJS HTML UI asset."""
     html = (
@@ -413,7 +430,7 @@ class MainApp:
                 asyncio.run_coroutine_threadsafe(
                     self._frame.load_idat_sync(self._frame.credentials), self.loop
                 )
-            webview.start(user_agent=WEBVIEW_USER_AGENT)
+            _start_webview(webview)
         finally:
             self._on_window_closing()
             if self.loop.is_running():

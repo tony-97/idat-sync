@@ -1498,6 +1498,7 @@ class TestSyncFrame(unittest.TestCase):
                 nonlocal loop_was_running
                 loop_was_running = app.loop.is_running()
                 assert kwargs.get("user_agent") == WEBVIEW_USER_AGENT
+                assert Path(kwargs["icon"]).is_file()
                 assert len(closing_handlers) == 1
                 # Triggering closing event closes frame without re-entrant destroy().
                 closing_handlers[0]()
@@ -1528,7 +1529,41 @@ class TestSyncFrame(unittest.TestCase):
                 "retry_load",
             ):
                 assert callable(getattr(js_api, method_name))
-            fake_webview.start.assert_called_once_with(user_agent=WEBVIEW_USER_AGENT)
+            fake_webview.start.assert_called_once()
+
+    def test_main_app_run_omits_icon_on_android_and_picks_png_on_posix(self):
+        """Pass icon.png on non-Windows desktop and omit icon on Android."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config = SyncConfig(
+                session_file=Path(tmpdir) / "session.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+                log_file=Path(tmpdir) / "log.err",
+            )
+            for is_android_val, platform_val, expected_name in (
+                (True, "linux", None),
+                (False, "linux", "icon.png"),
+                (False, "darwin", "icon.png"),
+                (False, "win32", "icon.ico"),
+            ):
+                fake_window = MagicMock()
+                fake_webview = MagicMock()
+                fake_webview.create_window.return_value = fake_window
+                app = app_module.MainApp(config=config)
+                with (
+                    patch.dict(sys.modules, {"webview": fake_webview}),
+                    patch.object(
+                        app_module, "is_android", return_value=is_android_val
+                    ),
+                    patch.object(app_module.sys, "platform", platform_val),
+                ):
+                    app.run()
+                start_kwargs = fake_webview.start.call_args.kwargs
+                assert start_kwargs["user_agent"] == WEBVIEW_USER_AGENT
+                if expected_name is None:
+                    assert "icon" not in start_kwargs
+                else:
+                    assert Path(start_kwargs["icon"]).name == expected_name
+                    assert Path(start_kwargs["icon"]).is_file()
 
     def test_bundled_html_is_non_empty_and_has_no_external_cdn_links(self):
         """Assert bundled index.html is self-contained without Google Fonts CDN."""

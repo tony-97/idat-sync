@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "idat-sync"
 version = "1.0.0"
 dependencies = [
-    "pywebview >= 5.0",
+    "pywebview >= 5.3",
     "pyobjc-framework-WebKit >= 9.0; sys_platform == 'darwin'",
     "office365-rest-python-client[httpx] >= 3.3.1",
     "platformdirs >= 2.1",
@@ -37,7 +37,7 @@ android = ["pywebview[android]"]
 idat_sync = "idat_sync.main:main"
 
 [tool.setuptools.package-data]
-"idat_sync.ui" = ["index.html"]
+"idat_sync.ui" = ["index.html", "icon.png", "icon.ico"]
 
 [dependency-groups]
 dev = ["ruff>=0.8.0", "pylint>=3.3.0"]

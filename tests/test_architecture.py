@@ -358,6 +358,43 @@ class TestArchitectureBoundaries(unittest.TestCase):
         missing = sorted(required - bundled)
         assert not missing, f"Missing from buildozer.spec requirements: {missing}"
 
+    def test_app_icon_assets_and_packaging_config(self):
+        """Ensure desktop and Android icon assets exist and are wired in packaging."""
+        root = Path(__file__).resolve().parent.parent
+        for rel in (
+            "src/idat_sync/ui/icon.png",
+            "android/icon_fg.png",
+            "android/icon_bg.png",
+        ):
+            assert (root / rel).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+        assert (
+            (root / "src/idat_sync/ui/icon.ico")
+            .read_bytes()
+            .startswith(b"\x00\x00\x01\x00")
+        )
+
+        pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        ui_data = set(pyproject["tool"]["setuptools"]["package-data"]["idat_sync.ui"])
+        assert {"index.html", "icon.png", "icon.ico"}.issubset(ui_data)
+
+        spec = (root / "buildozer.spec").read_text(encoding="utf-8")
+        for key in (
+            "icon.filename",
+            "icon.adaptive_foreground.filename",
+            "icon.adaptive_background.filename",
+        ):
+            match = re.search(rf"(?m)^{re.escape(key)}\s*=\s*(.+)$", spec)
+            assert match is not None, f"Missing {key} in buildozer.spec"
+            resolved = match.group(1).strip().replace("%(source.dir)s", "src")
+            assert (root / resolved).is_file(), f"Missing {resolved}"
+
+        workflow = (root / ".github/workflows/build_and_deploy.yml").read_text(
+            encoding="utf-8"
+        )
+        assert "src/idat_sync/ui/icon.ico" in workflow
+        assert "src/idat_sync/ui/icon.png" in workflow
+        assert "--icon" in workflow
+
 
 if __name__ == "__main__":
     unittest.main()
