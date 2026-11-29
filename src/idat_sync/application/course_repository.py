@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Sequence
+from contextlib import aclosing
 from pathlib import Path
 
 from idat_sync.application.ports import (
@@ -12,7 +13,7 @@ from idat_sync.application.ports import (
     UrlContentStrategy,
 )
 from idat_sync.domain.content import Content, RecordingContent
-from idat_sync.domain.course import Course, ModuleContent
+from idat_sync.domain.course import Assignments, Course, CourseSection, ModuleContent
 from idat_sync.domain.path_utils import safe_path_segment, safe_suffixed_segment
 
 _logger = logging.getLogger(__name__)
@@ -94,13 +95,13 @@ class CourseRepository:
         """Retrieve all enrolled courses with basic metadata."""
         return await self.course_gateway.list_courses()
 
-    async def populate_course_sections(self, course: Course) -> Course:
-        """Populate sections and modules for a single course."""
-        return await self.course_gateway.populate_course_sections(course)
+    async def get_course_sections(self, course_id: int) -> list[CourseSection]:
+        """Retrieve sections and modules for ``course_id``."""
+        return await self.course_gateway.get_course_sections(course_id)
 
-    def invalidate_cache(self) -> None:
-        """Invalidate cached course gateway state before a fresh sync."""
-        self.course_gateway.invalidate_cache()
+    async def get_assignments(self) -> Assignments:
+        """Retrieve all assignments across enrolled courses."""
+        return await self.course_gateway.get_assignments()
 
     async def _resolve_module(
         self,
@@ -118,7 +119,7 @@ class CourseRepository:
 
     @staticmethod
     def _collect_stream_plan(
-        course: Course, course_dir: Path | str
+        course: Course, course_dir: Path | str, *, assignments_only: bool
     ) -> tuple[list[Content], list[tuple[Sequence[ModuleContent], Path]]]:
         inline_items: list[Content] = []
         jobs: list[tuple[Sequence[ModuleContent], Path]] = []
@@ -126,12 +127,13 @@ class CourseRepository:
             if not section.name:
                 continue
             sec_name = safe_path_segment(section.name)
-            inline_items.extend(
-                item.in_folder(sec_name).in_folder(course_dir)
-                for item in section.inline_contents
-            )
+            if not assignments_only:
+                inline_items.extend(
+                    item.in_folder(sec_name).in_folder(course_dir)
+                    for item in section.inline_contents
+                )
             for module in section.modules:
-                if not module.name:
+                if not module.name or module.is_assignment != assignments_only:
                     continue
                 module_dir = Path(sec_name) / safe_suffixed_segment(
                     module.name, f"-[{module.id}]"
@@ -144,11 +146,12 @@ class CourseRepository:
                     jobs.append((module.contents, module_dir))
         return inline_items, jobs
 
-    async def stream_course_content(
-        self, course: Course, course_dir: Path | str = ""
+    async def _stream_plan(
+        self, course: Course, course_dir: Path | str, *, assignments_only: bool
     ) -> AsyncIterator[Content]:
-        """Stream inline and concurrently resolved Content items for ``course``."""
-        inline_items, jobs = self._collect_stream_plan(course, course_dir)
+        inline_items, jobs = self._collect_stream_plan(
+            course, course_dir, assignments_only=assignments_only
+        )
         tasks = [
             asyncio.create_task(
                 self._resolve_module(module_contents, module_dir, course_dir)
@@ -168,6 +171,26 @@ class CourseRepository:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stream_course_content(
+        self, course: Course, course_dir: Path | str = ""
+    ) -> AsyncIterator[Content]:
+        """Stream inline and resolved non-assignment Content for ``course``."""
+        async with aclosing(
+            self._stream_plan(course, course_dir, assignments_only=False)
+        ) as stream:
+            async for item in stream:
+                yield item
+
+    async def stream_course_assignments(
+        self, course: Course, course_dir: Path | str = ""
+    ) -> AsyncIterator[Content]:
+        """Stream inline and concurrently resolved assignment Content for ``course``."""
+        async with aclosing(
+            self._stream_plan(course, course_dir, assignments_only=True)
+        ) as stream:
+            async for item in stream:
+                yield item
 
 
 __all__ = ["CourseRepository"]

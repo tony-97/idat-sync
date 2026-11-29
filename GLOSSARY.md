@@ -22,6 +22,14 @@ _Avoid_: Activity, lesson
 An unresolved remote resource link attached to a course module, carrying a target filename, relative subfolder path, remote URL, and modification timestamp prior to URL expansion.
 _Avoid_: Attachment, raw link
 
+**Assignment**:
+A graded coursework activity belonging to a `Course` and linked to a `CourseModule`, carrying its introduction text and attached files (and extensible with submission or deadline metadata).
+_Avoid_: Homework, task, assign
+
+**Assignments**:
+An indexed collection of `Assignment` items across enrolled courses, queryable by course or module.
+_Avoid_: Assignment map, raw assignments dict
+
 ### Synchronization & Files
 
 **Content**:

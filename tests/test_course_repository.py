@@ -19,6 +19,8 @@ from idat_sync.domain.content import (
     StringContent,
 )
 from idat_sync.domain.course import (
+    Assignment,
+    Assignments,
     Course,
     CourseModule,
     CourseSection,
@@ -56,20 +58,21 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
             url_strategies=self.strategies,
         )
 
-    async def test_list_courses_and_populate_course_sections_delegate(
+    async def test_list_courses_get_course_sections_and_get_assignments_delegate(
         self,
     ):
-        """Delegate list_courses and populate_course_sections to CourseGateway."""
+        """Delegate list_courses, get_course_sections, and get_assignments."""
         domain_courses = [
             Course(id=1, name="Algorithms", category="IV.01.2026-III"),
             Course(id=2, name="Databases", category="III.01.2026-II"),
         ]
+        sections = [CourseSection(id=10, name="Week 1")]
+        assignments = Assignments(
+            [Assignment(id=50, module_id=200, course_id=1, name="HW1")]
+        )
         self.mock_course_gateway.list_courses.return_value = domain_courses
-
-        async def _return_course(c):
-            return c
-
-        self.mock_course_gateway.populate_course_sections.side_effect = _return_course
+        self.mock_course_gateway.get_course_sections.return_value = sections
+        self.mock_course_gateway.get_assignments.return_value = assignments
 
         result = await self.repo.list_courses()
 
@@ -78,11 +81,16 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
             assert isinstance(c, Course)
             assert not isinstance(c, dict)
 
-        populated = await self.repo.populate_course_sections(domain_courses[0])
-        assert populated is domain_courses[0]
-        self.mock_course_gateway.populate_course_sections.assert_called_once_with(
-            domain_courses[0]
-        )
+        got_sections = await self.repo.get_course_sections(1)
+        assert got_sections is sections
+        self.mock_course_gateway.get_course_sections.assert_awaited_once_with(1)
+
+        got_assignments = await self.repo.get_assignments()
+        assert got_assignments is assignments
+        self.mock_course_gateway.get_assignments.assert_awaited_once_with()
+
+        assert not hasattr(self.repo, "populate_course_sections")
+        assert not hasattr(self.repo, "invalidate_cache")
         assert not hasattr(self.repo, "get_courses")
         assert not hasattr(self.repo, "get_all_courses_contents")
 
@@ -413,10 +421,74 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         assert mod_seg_2.endswith("-[1002]")
         assert mod_seg_1 != mod_seg_2
 
-    def test_invalidate_cache_delegates_to_course_gateway(self):
-        """Forward cache invalidation to CourseGateway."""
-        self.repo.invalidate_cache()
-        self.mock_course_gateway.invalidate_cache.assert_called_once_with()
+    async def test_stream_course_content_and_assignments_are_strictly_disjoint(self):
+        """Stream regular content and assignment modules through disjoint streams."""
+        assign_mod = CourseModule(
+            id=301,
+            name="Tarea: 1",
+            is_assignment=True,
+            inline_contents=[
+                StringContent(Path("Tarea 1-[55]-intro.html"), 10, ["<p>Do it</p>"])
+            ],
+            contents=[
+                ModuleContent(
+                    filename="rubric.pdf",
+                    fileurl="https://aulavirtual.idat.edu.pe/rubric.pdf",
+                    timemodified=20,
+                    filepath="/Rubrics/",
+                )
+            ],
+        )
+        regular_mod = CourseModule(
+            id=201,
+            name="Slides",
+            is_assignment=False,
+            contents=[
+                ModuleContent(
+                    filename="slides.pdf",
+                    fileurl="https://aulavirtual.idat.edu.pe/slides.pdf",
+                    timemodified=30,
+                )
+            ],
+        )
+        course = Course(
+            id=1,
+            name="Cloud",
+            sections=[
+                CourseSection(
+                    id=10,
+                    name="Semana 01",
+                    inline_contents=[
+                        StringContent(
+                            Path("Semana 01-[10]-resumen.html"), 0, ["<p>Intro</p>"]
+                        )
+                    ],
+                    modules=[regular_mod, assign_mod],
+                )
+            ],
+        )
+
+        content_items = [
+            item
+            async for item in self.repo.stream_course_content(
+                course, course_dir="CloudDir"
+            )
+        ]
+        assign_items = [
+            item
+            async for item in self.repo.stream_course_assignments(
+                course, course_dir="CloudDir"
+            )
+        ]
+
+        assert [item.path for item in content_items] == [
+            Path("CloudDir/Semana 01/Semana 01-[10]-resumen.html"),
+            Path("CloudDir/Semana 01/Slides-[201]/slides.pdf"),
+        ]
+        assert [item.path for item in assign_items] == [
+            Path("CloudDir/Semana 01/Tarea 1-[301]/Tarea 1-[55]-intro.html"),
+            Path("CloudDir/Semana 01/Tarea 1-[301]/Rubrics/rubric.pdf"),
+        ]
 
     async def test_stream_course_content_projects_inline_sections_without_strategies(
         self,
@@ -499,10 +571,7 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "bug"):
             await self.repo.list_url_content(broken)
 
-    async def test_stream_course_content_overlaps_modules_and_preserves_intra_order(
-        self,
-    ):
-        """Yield fast modules before slow ones while keeping intra-module order."""
+    async def _assert_stream_overlaps_modules(self, stream_fn, *, is_assignment: bool):
         release_slow = asyncio.Event()
         call_order: list[str] = []
 
@@ -513,6 +582,9 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
             return [MoodleContent(Path(filename), last_mod, url)]
 
         self.mock_sp_strategy.list_url_content.side_effect = _sp_list_url
+        inline_mod = (
+            [StringContent(Path("intro.html"), 0, ["ok"])] if is_assignment else []
+        )
         course = Course(
             id=1,
             name="C1",
@@ -525,6 +597,8 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                         CourseModule(
                             id=1,
                             name="SlowMod",
+                            is_assignment=is_assignment,
+                            inline_contents=inline_mod,
                             contents=[
                                 ModuleContent("slow.pdf", "https://sharepoint/slow", 1)
                             ],
@@ -532,6 +606,7 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                         CourseModule(
                             id=2,
                             name="FastMod",
+                            is_assignment=is_assignment,
                             contents=[
                                 ModuleContent(
                                     "first.pdf", "https://sharepoint/first", 2
@@ -547,42 +622,46 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         )
 
         yielded: list[Path] = []
-        async for item in self.repo.stream_course_content(course, Path("Course")):
+        async for item in stream_fn(course, Path("Course")):
             yielded.append(item.path)
             if len(yielded) == 3:
                 release_slow.set()
 
+        expected_first = (
+            Path("Course/S1/SlowMod-[1]/intro.html")
+            if is_assignment
+            else Path("Course/S1/inline.html")
+        )
         assert yielded == [
-            Path("Course/S1/inline.html"),
+            expected_first,
             Path("Course/S1/FastMod-[2]/first.pdf"),
             Path("Course/S1/FastMod-[2]/second.pdf"),
             Path("Course/S1/SlowMod-[1]/slow.pdf"),
         ]
         assert call_order.index("first.pdf") < call_order.index("second.pdf")
 
-    async def test_stream_course_content_cancels_unfinished_tasks_cleanly(self):  # pylint: disable=too-many-statements
-        """Cancel unfinished module tasks on early exit, auth error, or bad plan."""
-        other_mod_cancelled = asyncio.Event()
-        other_started = asyncio.Event()
-        after_auth_called = False
+    async def test_stream_course_content_overlaps_modules_and_preserves_intra_order(
+        self,
+    ):
+        """Yield fast modules before slow ones on content and assignment streams."""
+        for stream_fn, is_assignment in (
+            (self.repo.stream_course_content, False),
+            (self.repo.stream_course_assignments, True),
+        ):
+            with self.subTest(is_assignment=is_assignment):
+                await self._assert_stream_overlaps_modules(
+                    stream_fn, is_assignment=is_assignment
+                )
 
-        async def _sp_cancel_on_auth(url, filename, last_mod):
-            nonlocal after_auth_called
-            if "auth" in url:
-                await other_started.wait()
-                raise CredentialsExpiredError("401 expired")
-            if "after" in url:
-                after_auth_called = True
-                return []
-            other_started.set()
-            try:
-                await asyncio.sleep(10)
-            except asyncio.CancelledError:
-                other_mod_cancelled.set()
-                raise
-            return [MoodleContent(Path(filename), last_mod, url)]
-
-        self.mock_sp_strategy.list_url_content.side_effect = _sp_cancel_on_auth
+    @staticmethod
+    def _make_cancellable_courses(*, is_assignment: bool) -> tuple[Course, Course]:
+        mod_inline = [StringContent(Path("inline.html"), 0, ["ok"])]
+        slow_mod = CourseModule(
+            id=2,
+            name="ModB",
+            is_assignment=is_assignment,
+            contents=[ModuleContent("other.pdf", "https://sharepoint/other", 3)],
+        )
         course = Course(
             id=1,
             name="C1",
@@ -590,11 +669,13 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                 CourseSection(
                     id=10,
                     name="S1",
-                    inline_contents=[StringContent(Path("inline.html"), 0, ["ok"])],
+                    inline_contents=[] if is_assignment else mod_inline,
                     modules=[
                         CourseModule(
                             id=1,
                             name="ModA",
+                            is_assignment=is_assignment,
+                            inline_contents=mod_inline if is_assignment else [],
                             contents=[
                                 ModuleContent("auth.pdf", "https://sharepoint/auth", 1),
                                 ModuleContent(
@@ -602,81 +683,88 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                                 ),
                             ],
                         ),
-                        CourseModule(
-                            id=2,
-                            name="ModB",
-                            contents=[
-                                ModuleContent(
-                                    "other.pdf", "https://sharepoint/other", 3
-                                ),
-                            ],
-                        ),
+                        slow_mod,
                     ],
                 )
             ],
         )
-
-        # Early break cancels all module tasks without leaking
-        early_gen = self.repo.stream_course_content(course, Path("Course"))
-        first_item = await anext(early_gen)
-        assert first_item.path == Path("Course/S1/inline.html")
-        await other_started.wait()
-        await early_gen.aclose()
-        assert other_mod_cancelled.is_set()
-
-        # Cancelling the consuming task cancels unfinished module tasks
-        other_mod_cancelled.clear()
-        other_started.clear()
-        slow_only_course = Course(
+        slow_only = Course(
             id=3,
             name="C3",
-            sections=[
-                CourseSection(
-                    id=30,
-                    name="S1",
-                    modules=[
-                        CourseModule(
-                            id=2,
-                            name="ModB",
-                            contents=[
-                                ModuleContent(
-                                    "other.pdf", "https://sharepoint/other", 3
-                                ),
-                            ],
-                        ),
-                    ],
-                )
-            ],
+            sections=[CourseSection(id=30, name="S1", modules=[slow_mod])],
         )
+        return course, slow_only
 
-        async def _consume_until_cancelled() -> None:
-            async for _ in self.repo.stream_course_content(
-                slow_only_course, Path("Course")
-            ):
+    def _install_cancel_handler(self) -> tuple[asyncio.Event, asyncio.Event, list[str]]:
+        other_cancelled = asyncio.Event()
+        other_started = asyncio.Event()
+        after_auth_calls: list[str] = []
+
+        async def _sp_cancel_on_auth(url, filename, last_mod):
+            if "auth" in url:
+                await other_started.wait()
+                raise CredentialsExpiredError("401 expired")
+            if "after" in url:
+                after_auth_calls.append(url)
+                return []
+            other_started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                other_cancelled.set()
+                raise
+            return [MoodleContent(Path(filename), last_mod, url)]
+
+        self.mock_sp_strategy.list_url_content.side_effect = _sp_cancel_on_auth
+        return other_started, other_cancelled, after_auth_calls
+
+    async def _assert_stream_cancels_on_exit_and_auth(
+        self, stream_fn, *, is_assignment: bool
+    ):
+        other_started, other_cancelled, after_auth_calls = (
+            self._install_cancel_handler()
+        )
+        course, slow_only = self._make_cancellable_courses(is_assignment=is_assignment)
+
+        # Early break cancels all module tasks without leaking
+        early_gen = stream_fn(course, Path("Course"))
+        assert (await anext(early_gen)).path == (
+            Path("Course/S1/ModA-[1]/inline.html")
+            if is_assignment
+            else Path("Course/S1/inline.html")
+        )
+        await other_started.wait()
+        await early_gen.aclose()
+        assert other_cancelled.is_set()
+
+        # Cancelling the consuming task cancels unfinished module tasks
+        other_cancelled.clear()
+        other_started.clear()
+
+        async def _consume() -> None:
+            async for _ in stream_fn(slow_only, Path("Course")):
                 pass
 
-        consumer = asyncio.create_task(_consume_until_cancelled())
+        consumer = asyncio.create_task(_consume())
         await other_started.wait()
         consumer.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await consumer
-        assert other_mod_cancelled.is_set()
+        assert other_cancelled.is_set()
 
         # CredentialsExpiredError cancels other module tasks and stops ModA
-        other_mod_cancelled.clear()
+        other_cancelled.clear()
         other_started.clear()
         with self.assertRaises(CredentialsExpiredError):
-            _ = [
-                item
-                async for item in self.repo.stream_course_content(
-                    course, Path("Course")
-                )
-            ]
-        assert other_mod_cancelled.is_set()
-        assert not after_auth_called
+            _ = [item async for item in stream_fn(course, Path("Course"))]
+        assert other_cancelled.is_set()
+        assert not after_auth_calls
 
-        # Bad inline path in a later section raises before spawning any tasks
+    async def _assert_stream_rejects_bad_inline_plan(
+        self, stream_fn, *, is_assignment: bool
+    ):
         self.mock_sp_strategy.list_url_content.reset_mock()
+        bad_inline = [StringContent(Path("../escape.html"), 0, ["bad"])]
         bad_course = Course(
             id=2,
             name="C2",
@@ -688,6 +776,7 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                         CourseModule(
                             id=1,
                             name="Mod1",
+                            is_assignment=is_assignment,
                             contents=[
                                 ModuleContent("ok.pdf", "https://sharepoint/ok", 1)
                             ],
@@ -697,19 +786,40 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
                 CourseSection(
                     id=2,
                     name="S2",
-                    inline_contents=[StringContent(Path("../escape.html"), 0, ["bad"])],
+                    inline_contents=[] if is_assignment else bad_inline,
+                    modules=(
+                        [
+                            CourseModule(
+                                id=2,
+                                name="Mod2",
+                                is_assignment=True,
+                                inline_contents=bad_inline,
+                            )
+                        ]
+                        if is_assignment
+                        else []
+                    ),
                 ),
             ],
         )
         with self.assertRaisesRegex(ValueError, "Unsafe content path"):
-            _ = [
-                item
-                async for item in self.repo.stream_course_content(
-                    bad_course, Path("Course")
-                )
-            ]
+            _ = [item async for item in stream_fn(bad_course, Path("Course"))]
         await asyncio.sleep(0)
         self.mock_sp_strategy.list_url_content.assert_not_called()
+
+    async def test_stream_course_content_and_assignments_cancel_tasks_cleanly(self):
+        """Cancel unfinished module tasks cleanly on both repository stream seams."""
+        for stream_fn, is_assignment in (
+            (self.repo.stream_course_content, False),
+            (self.repo.stream_course_assignments, True),
+        ):
+            with self.subTest(is_assignment=is_assignment):
+                await self._assert_stream_cancels_on_exit_and_auth(
+                    stream_fn, is_assignment=is_assignment
+                )
+                await self._assert_stream_rejects_bad_inline_plan(
+                    stream_fn, is_assignment=is_assignment
+                )
 
 
 class TestInProgressCourseDetection(unittest.TestCase):

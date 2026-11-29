@@ -4,12 +4,13 @@ import html
 import logging
 import unicodedata
 from pathlib import Path
-from typing import Any
 from urllib.parse import urlparse
 
 from idat_sync.application.ports import AuthenticationError
 from idat_sync.domain.content import MoodleContent, StringContent
 from idat_sync.domain.course import (
+    Assignment,
+    Assignments,
     Course,
     CourseModule,
     CourseSection,
@@ -57,7 +58,6 @@ class MoodleAdapter:
         """Initialize the adapter with a MoodleClient and base URL."""
         self.client = client
         self.moodle_host = (urlparse(moodle_base_url).hostname or "").lower()
-        self._assignments_cache: dict[int, dict[int, dict]] | None = None
 
     def can_handle(self, url: str) -> bool:
         """Return whether ``url`` belongs to the configured Moodle host."""
@@ -82,51 +82,18 @@ class MoodleAdapter:
             filepath=raw_content.get("filepath") or "/",
         )
 
-    def _to_course_module(
-        self, raw_module: dict, assignments: dict[int, Any] | None = None
-    ) -> CourseModule:
+    def _to_course_module(self, raw_module: dict) -> CourseModule:
         modname = raw_module.get("modname", "")
         module_name = raw_module.get("name", "")
         module_id = int(raw_module.get("id", 0))
-
-        inline_contents: list[StringContent] = []
-        contents: list[ModuleContent] = []
-
         if modname == "assign":
-            assign = (assignments or {}).get(module_id)
-            if assign:
-                assign_name = assign.get("name") or module_name
-                assign_id = int(assign.get("id", 0))
-                assign_intro = assign.get("intro") or ""
-                inline_contents = [
-                    StringContent(
-                        Path(
-                            safe_suffixed_segment(
-                                assign_name, f"-[{assign_id}]-intro.html"
-                            )
-                        ),
-                        int(assign.get("timemodified") or 0),
-                        [assign_intro],
-                    )
-                ]
-                contents = [
-                    self._to_module_content(att)
-                    for att in (assign.get("introattachments") or [])
-                    if isinstance(att, dict)
-                ]
-        else:
-            contents = [
-                self._to_module_content(item)
-                for item in (raw_module.get("contents") or [])
-                if isinstance(item, dict)
-            ]
-
-        return CourseModule(
-            id=module_id,
-            name=module_name,
-            inline_contents=inline_contents,
-            contents=contents,
-        )
+            return CourseModule(id=module_id, name=module_name, is_assignment=True)
+        contents = [
+            self._to_module_content(item)
+            for item in (raw_module.get("contents") or [])
+            if isinstance(item, dict)
+        ]
+        return CourseModule(id=module_id, name=module_name, contents=contents)
 
     @staticmethod
     def _is_bibliografia_section(section_name: str) -> bool:
@@ -156,9 +123,7 @@ class MoodleAdapter:
             return f"<p>{html.escape(name)}</p>"
         return None
 
-    def _to_course_section(
-        self, raw_section: dict, assignments: dict[int, Any] | None = None
-    ) -> CourseSection:
+    def _to_course_section(self, raw_section: dict) -> CourseSection:
         sec_id = int(raw_section.get("id", 0))
         sec_name = raw_section.get("name", "")
         inline_contents: list[StringContent] = []
@@ -185,7 +150,7 @@ class MoodleAdapter:
                 if entry := self._format_bibliografia_url(module):
                     inline_parts.append(entry)
                 continue
-            modules.append(self._to_course_module(module, assignments))
+            modules.append(self._to_course_module(module))
 
         if inline_parts:
             inline_contents.append(
@@ -226,45 +191,56 @@ class MoodleAdapter:
                 )
         return courses
 
-    async def _get_assignments_by_course(self) -> dict[int, dict[int, dict]]:
-        """Fetch assignments keyed by course_id -> {cmid: raw_assignment}."""
+    async def get_course_sections(self, course_id: int) -> list[CourseSection]:
+        """Retrieve sections and modules for a specific course as domain models."""
+        raw_sections = await self.client.fetch_course_contents(course_id)
+        return [
+            self._to_course_section(raw_sec)
+            for raw_sec in raw_sections
+            if isinstance(raw_sec, dict)
+        ]
+
+    async def get_assignments(self) -> Assignments:
+        """Retrieve all assignments across enrolled courses as domain models."""
         raw_courses = await self.client.fetch_assignments()
-        courses_assignments: dict[int, dict[int, dict]] = {}
+        items: list[Assignment] = []
         for raw_course in raw_courses:
             if not isinstance(raw_course, dict):
                 continue
             cid = raw_course.get("id")
             if not cid:
                 continue
-            module_assignments: dict[int, dict] = {}
-            for raw_assign in raw_course.get("assignments") or []:
-                if isinstance(raw_assign, dict):
-                    cmid = int(raw_assign.get("cmid", 0))
-                    module_assignments[cmid] = raw_assign
-            courses_assignments[int(cid)] = module_assignments
-        return courses_assignments
-
-    async def get_course_sections(
-        self, course_id: int, assignments: dict[int, Any] | None = None
-    ) -> list[CourseSection]:
-        """Retrieve sections and modules for a specific course as domain models."""
-        raw_sections = await self.client.fetch_course_contents(course_id)
-        return [
-            self._to_course_section(raw_sec, assignments)
-            for raw_sec in raw_sections
-            if isinstance(raw_sec, dict)
-        ]
-
-    async def populate_course_sections(self, course: Course) -> Course:
-        """Populate sections and modules for ``course``, caching assignments once."""
-        if self._assignments_cache is None:
-            self._assignments_cache = await self._get_assignments_by_course()
-        course_assignments = self._assignments_cache.get(course.id, {})
-        course.sections = await self.get_course_sections(
-            course.id, assignments=course_assignments
-        )
-        return course
-
-    def invalidate_cache(self) -> None:
-        """Clear cached Moodle assignment metadata so the next sync refreshes it."""
-        self._assignments_cache = None
+            course_id = int(cid)
+            for raw_assignment in raw_course.get("assignments") or []:
+                if not isinstance(raw_assignment, dict):
+                    continue
+                assignment_id = int(raw_assignment.get("id", 0))
+                assignment_name = raw_assignment.get("name") or ""
+                assignment_intro = raw_assignment.get("intro") or ""
+                inline_contents = [
+                    StringContent(
+                        Path(
+                            safe_suffixed_segment(
+                                assignment_name, f"-[{assignment_id}]-intro.html"
+                            )
+                        ),
+                        int(raw_assignment.get("timemodified") or 0),
+                        [assignment_intro],
+                    )
+                ]
+                contents = [
+                    self._to_module_content(att)
+                    for att in (raw_assignment.get("introattachments") or [])
+                    if isinstance(att, dict)
+                ]
+                items.append(
+                    Assignment(
+                        id=assignment_id,
+                        module_id=int(raw_assignment.get("cmid", 0)),
+                        course_id=course_id,
+                        name=assignment_name,
+                        inline_contents=inline_contents,
+                        contents=contents,
+                    )
+                )
+        return Assignments(items)

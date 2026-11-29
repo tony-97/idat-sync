@@ -12,7 +12,13 @@ from idat_sync.application.ports import (
     RemoteServiceError,
 )
 from idat_sync.domain.content import MoodleContent, StringContent
-from idat_sync.domain.course import Course, CourseSection, ModuleContent
+from idat_sync.domain.course import (
+    Assignment,
+    Assignments,
+    Course,
+    CourseSection,
+    ModuleContent,
+)
 from idat_sync.infrastructure.moodle_adapter import MoodleAdapter, MoodleTokenAdapter
 from idat_sync.infrastructure.moodle_client import MoodleClient, MoodleTokenClient
 
@@ -262,146 +268,136 @@ class TestMoodleAdapter(unittest.TestCase):
         assert empty_bib.inline_contents == []
         assert empty_bib.modules == []
 
-    def test_assign_module_merges_intro_and_attachments_by_cmid(self):
-        """Merge assignment intro and attachments onto matching assign module."""
-        raw_assign_module = {
-            "id": 999,
-            "name": "Homework Module",
-            "modname": "assign",
-            "contents": [],
-        }
-        assignments_map = {
-            999: {
-                "id": 501,
-                "cmid": 999,
-                "name": "Homework 1",
-                "intro": "<p>Read chapter 1</p>",
-                "timemodified": 1751550162,
-                "introattachments": [
-                    {
-                        "filename": "rubric.pdf",
-                        "fileurl": "https://aulavirtual/rubric.pdf",
-                        "timemodified": 1700000000,
-                        "filesize": 4096,
-                    }
-                ],
-            }
-        }
-
-        mod = self.adapter._to_course_module(  # noqa: SLF001  # pylint: disable=protected-access
-            raw_assign_module, assignments=assignments_map
-        )
-        assert len(mod.inline_contents) == 1
-        assert mod.inline_contents[0].path == Path("Homework 1-[501]-intro.html")
-        assert mod.inline_contents[0].last_modified == 1751550162
-        assert mod.inline_contents[0].contents == ["<p>Read chapter 1</p>"]
-        assert len(mod.contents) == 1
-        assert mod.contents[0].filename == "rubric.pdf"
-        assert mod.contents[0].fileurl == "https://aulavirtual/rubric.pdf"
-        assert mod.contents[0].timemodified == 1700000000
-
-        # Unmatched assign module
-        mod_unmatched = self.adapter._to_course_module(  # noqa: SLF001  # pylint: disable=protected-access
-            raw_assign_module, assignments={}
-        )
-        assert not mod_unmatched.inline_contents
-        assert not mod_unmatched.contents
-
-    def test_populate_course_sections_caches_assignments(self):
-        """Cache assignments once across multiple populate_course_sections calls."""
-        self.mock_client.fetch_enrolled_courses = AsyncMock(
+    def test_get_course_sections_flags_assign_modules_without_assignments(self):
+        """Flag assign modules with is_assignment=True without fetch_assignments."""
+        self.mock_client.fetch_course_contents = AsyncMock(
             return_value=[
                 {
-                    "id": 42,
-                    "fullname": "Data Structures",
-                    "coursecategory": "IV.01.2026-III",
-                },
-                {
-                    "id": 43,
-                    "fullname": "Algorithms",
-                    "coursecategory": "IV.01.2026-III",
-                },
-            ]
-        )
-        self.mock_client.fetch_assignments = AsyncMock(
-            return_value=[
-                {
-                    "id": 42,
-                    "assignments": [
+                    "id": 1,
+                    "name": "Topic 1",
+                    "summary": "Intro",
+                    "modules": [
                         {
-                            "id": 501,
-                            "cmid": 201,
-                            "name": "Lab 1",
-                            "intro": "<p>Lab info</p>",
-                            "introattachments": [
+                            "id": 999,
+                            "name": "Assignment Module",
+                            "modname": "assign",
+                            "contents": [],
+                        },
+                        {
+                            "id": 1000,
+                            "name": "Slides",
+                            "modname": "resource",
+                            "contents": [
                                 {
-                                    "filename": "instructions.pdf",
-                                    "fileurl": "https://aulavirtual/instructions.pdf",
-                                    "timemodified": 1690000000,
+                                    "filename": "slides.pdf",
+                                    "fileurl": "https://aulavirtual/slides.pdf",
+                                    "timemodified": 100,
                                 }
                             ],
-                        }
+                        },
                     ],
                 }
             ]
         )
-        self.mock_client.fetch_course_contents = AsyncMock(
+
+        sections = asyncio.run(self.adapter.get_course_sections(42))
+
+        self.mock_client.fetch_course_contents.assert_awaited_once_with(42)
+        self.mock_client.fetch_assignments.assert_not_called()
+        assert len(sections) == 1
+        assign_mod, regular_mod = sections[0].modules
+        assert assign_mod.id == 999
+        assert assign_mod.is_assignment is True
+        assert assign_mod.assignment is None
+        assert assign_mod.inline_contents == []
+        assert assign_mod.contents == []
+        assert regular_mod.is_assignment is False
+        assert regular_mod.assignment is None
+        assert len(regular_mod.contents) == 1
+
+    def test_get_assignments_returns_domain_assignments_without_caching(self):
+        """Map mod_assign_get_assignments payloads to Assignments and never cache."""
+        self.mock_client.fetch_assignments = AsyncMock(
             side_effect=[
                 [
                     {
-                        "id": 1,
-                        "name": "Topic 1",
-                        "summary": "Intro",
-                        "modules": [
+                        "id": 42,
+                        "assignments": [
                             {
-                                "id": 201,
-                                "name": "Lab 1 Module",
-                                "modname": "assign",
-                                "contents": [],
+                                "id": 501,
+                                "cmid": 201,
+                                "name": "Lab 1",
+                                "intro": "<p>Lab info</p>",
+                                "timemodified": 1751550162,
+                                "introattachments": [
+                                    {
+                                        "filename": "instructions.pdf",
+                                        "fileurl": "https://aulavirtual/instructions.pdf",
+                                        "timemodified": 1690000000,
+                                    }
+                                ],
                             }
                         ],
                     }
                 ],
-                [],
+                [
+                    {
+                        "id": 42,
+                        "assignments": [
+                            {
+                                "id": 501,
+                                "cmid": 201,
+                                "name": "Lab 1 Updated",
+                                "intro": "<p>New</p>",
+                            }
+                        ],
+                    }
+                ],
             ]
         )
 
         async def exercise():
-            courses = await self.adapter.list_courses()
-            course = await self.adapter.populate_course_sections(courses[0])
-            second = await self.adapter.populate_course_sections(courses[1])
-            return course, second
+            first = await self.adapter.get_assignments()
+            second = await self.adapter.get_assignments()
+            return first, second
 
-        course, second = asyncio.run(exercise())
+        first, second = asyncio.run(exercise())
 
-        self.mock_client.fetch_assignments.assert_called_once()
-        assert self.mock_client.fetch_course_contents.call_count == 2
-        assert not hasattr(self.adapter, "get_courses_with_contents")
-        assert not hasattr(CourseGateway, "get_courses_with_contents")
+        assert self.mock_client.fetch_assignments.await_count == 2
+        assert isinstance(first, Assignments)
+        assign = first.for_module(42, 201)
+        assert isinstance(assign, Assignment)
+        assert assign.id == 501
+        assert assign.module_id == 201
+        assert assign.course_id == 42
+        assert assign.name == "Lab 1"
+        assert len(assign.inline_contents) == 1
+        assert assign.inline_contents[0].path == Path("Lab 1-[501]-intro.html")
+        assert assign.inline_contents[0].last_modified == 1751550162
+        assert assign.inline_contents[0].contents == ["<p>Lab info</p>"]
+        assert len(assign.contents) == 1
+        assert assign.contents[0].filename == "instructions.pdf"
 
-        assert isinstance(course, Course)
-        assert course.id == 42
-        assert course.name == "Data Structures"
-        assert not hasattr(course, "assignments")
-        assert second.sections == []
+        updated = second.for_module(42, 201)
+        assert updated is not None
+        assert updated.inline_contents[0].contents == ["<p>New</p>"]
 
-        assert len(course.sections) == 1
-        section = course.sections[0]
-        assert section.name == "Topic 1"
-        assert len(section.inline_contents) == 1
-        assert section.inline_contents[0].path == Path("Topic 1-[1]-resumen.html")
-
-        assert len(section.modules) == 1
-        module = section.modules[0]
-        assert len(module.inline_contents) == 1
-        assert module.inline_contents[0].path == Path("Lab 1-[501]-intro.html")
-        assert len(module.contents) == 1
-        assert module.contents[0].filename == "instructions.pdf"
-
-    def test_moodle_adapter_public_seam_hides_raw_assignments(self):
-        """Keep _get_assignments_by_course private on MoodleAdapter."""
-        assert not hasattr(self.adapter, "get_assignments_by_course")
-        assert hasattr(self.adapter, "_get_assignments_by_course")
+    def test_moodle_adapter_and_gateway_are_stateless_and_remove_legacy_methods(self):
+        """Ensure legacy cache/populate methods and attributes are removed."""
+        removed = (
+            "_assignments_cache",
+            "_get_assignments_by_course",
+            "populate_course_sections",
+            "invalidate_cache",
+            "get_courses_with_contents",
+            "get_courses",
+            "get_all_courses_contents",
+        )
+        for attr in removed:
+            assert not hasattr(self.adapter, attr), f"MoodleAdapter still has {attr}"
+            assert not hasattr(CourseGateway, attr), f"CourseGateway still has {attr}"
+        assert hasattr(CourseGateway, "get_course_sections")
+        assert hasattr(CourseGateway, "get_assignments")
 
     def test_sanitizes_unsafe_inline_and_resource_filenames(self):
         """Sanitize unsafe filenames while preserving accents and suffixes."""
@@ -446,7 +442,9 @@ class TestMoodleAdapter(unittest.TestCase):
 
         async def exercise():
             courses = await self.adapter.list_courses()
-            await self.adapter.populate_course_sections(courses[0])
+            courses[0].sections = await self.adapter.get_course_sections(courses[0].id)
+            assignments = await self.adapter.get_assignments()
+            courses[0].apply_assignments(assignments)
             resolved = await self.adapter.list_url_content(
                 "https://aulavirtual.idat.edu.pe/f.pdf", "Guía: Tema 1/2?.pdf", 123
             )
@@ -477,60 +475,7 @@ class TestMoodleAdapter(unittest.TestCase):
         assert not hasattr(MoodleAdapter, "token")
         assert not hasattr(self.adapter, "token")
 
-    def test_invalidate_cache_resets_cached_assignments(self):
-        """Refetch assignments on next populate after invalidate_cache()."""
-        assert hasattr(CourseGateway, "invalidate_cache")
-        self.mock_client.fetch_assignments = AsyncMock(
-            side_effect=[
-                [
-                    {
-                        "id": 10,
-                        "assignments": [
-                            {"id": 1, "cmid": 50, "name": "Old", "intro": "<p>old</p>"}
-                        ],
-                    }
-                ],
-                [
-                    {
-                        "id": 10,
-                        "assignments": [
-                            {"id": 1, "cmid": 50, "name": "New", "intro": "<p>new</p>"}
-                        ],
-                    }
-                ],
-            ]
-        )
-        self.mock_client.fetch_course_contents = AsyncMock(
-            return_value=[
-                {
-                    "id": 1,
-                    "name": "S1",
-                    "summary": "",
-                    "modules": [{"id": 50, "modname": "assign", "name": "A1"}],
-                }
-            ]
-        )
-
-        async def exercise():
-            c1 = Course(id=10, name="C10")
-            c2 = Course(id=20, name="C20")
-            await self.adapter.populate_course_sections(c1)
-            await self.adapter.populate_course_sections(c2)
-            assert self.mock_client.fetch_assignments.await_count == 1
-
-            self.adapter.invalidate_cache()
-            c1_refreshed = Course(id=10, name="C10")
-            await self.adapter.populate_course_sections(c1_refreshed)
-            return c1, c1_refreshed
-
-        c1, c1_refreshed = asyncio.run(exercise())
-        assert self.mock_client.fetch_assignments.await_count == 2
-        assert c1.sections[0].modules[0].inline_contents[0].contents == ["<p>old</p>"]
-        assert c1_refreshed.sections[0].modules[0].inline_contents[0].contents == [
-            "<p>new</p>"
-        ]
-
-    def test_populate_course_sections_preserves_module_content_filepath(self):
+    def test_get_course_sections_and_assignments_preserve_module_content_filepath(self):
         """Preserve Moodle folder/attachment filepath values on ModuleContent."""
         self.mock_client.fetch_assignments = AsyncMock(
             return_value=[
@@ -592,9 +537,13 @@ class TestMoodleAdapter(unittest.TestCase):
             ]
         )
 
-        course = asyncio.run(
-            self.adapter.populate_course_sections(Course(id=10, name="C10"))
-        )
+        async def exercise():
+            course = Course(id=10, name="C10")
+            course.sections = await self.adapter.get_course_sections(10)
+            course.apply_assignments(await self.adapter.get_assignments())
+            return course
+
+        course = asyncio.run(exercise())
 
         folder_contents = course.sections[0].modules[0].contents
         assert [c.filepath for c in folder_contents] == ["/Parte 1/", "/", "/"]
@@ -644,9 +593,13 @@ class TestMoodleAdapter(unittest.TestCase):
             ]
         )
 
-        course = asyncio.run(
-            self.adapter.populate_course_sections(Course(id=20, name="C20"))
-        )
+        async def exercise():
+            course = Course(id=20, name="C20")
+            course.sections = await self.adapter.get_course_sections(20)
+            course.apply_assignments(await self.adapter.get_assignments())
+            return course
+
+        course = asyncio.run(exercise())
 
         assert course.sections[0].inline_contents[0].rendered_bytes() is None
         assert course.sections[0].modules[0].contents == []

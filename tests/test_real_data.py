@@ -410,21 +410,27 @@ class TestRealCourseContentsFixture(unittest.IsolatedAsyncioTestCase):
         all_remote_contents: list[Content] = []
         disambiguator = PathDisambiguator()
         unique_paths: set[str] = set()
+        assignments = await repo.get_assignments()
         for course in courses:
-            await repo.populate_course_sections(course)
+            course.sections = await repo.get_course_sections(course.id)
+            course.apply_assignments(assignments)
             course_dir = Path(safe_filename(course.name))
-            async for item in repo.stream_course_content(course, course_dir):
-                assert isinstance(
-                    item, (StringContent, MoodleContent, SharepointContent)
-                )
-                assert not item.path.is_absolute()
-                assert item.path.is_relative_to(course_dir)
-                resolved_path = disambiguator.disambiguate(item.path)
-                key = resolved_path.as_posix().casefold()
-                assert key not in unique_paths
-                unique_paths.add(key)
-                assert classify_content(item, {}) is ContentSyncState.NEW
-                all_remote_contents.append(item)
+            for stream in (
+                repo.stream_course_content(course, course_dir),
+                repo.stream_course_assignments(course, course_dir),
+            ):
+                async for item in stream:
+                    assert isinstance(
+                        item, (StringContent, MoodleContent, SharepointContent)
+                    )
+                    assert not item.path.is_absolute()
+                    assert item.path.is_relative_to(course_dir)
+                    resolved_path = disambiguator.disambiguate(item.path)
+                    key = resolved_path.as_posix().casefold()
+                    assert key not in unique_paths
+                    unique_paths.add(key)
+                    assert classify_content(item, {}) is ContentSyncState.NEW
+                    all_remote_contents.append(item)
 
         assert len(all_remote_contents) > 0
         self._assert_sharepoint_routing(sp_adapter)

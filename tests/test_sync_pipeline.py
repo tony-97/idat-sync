@@ -65,6 +65,8 @@ from idat_sync.domain.content import (
     StringContent,
 )
 from idat_sync.domain.course import (
+    Assignment,
+    Assignments,
     Course,
     CourseModule,
     CourseSection,
@@ -628,7 +630,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
     async def test_idat_sync_orchestration_with_injected_collaborators(self):
         """Verify IDATSync orchestration events and directory creation."""
         mock_course_gw = MagicMock(spec=CourseGateway)
-        mock_course_gw.populate_course_sections = AsyncMock(side_effect=lambda c: c)
+        mock_course_gw.get_course_sections = AsyncMock(return_value=[])
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
         mock_fs = MagicMock(spec=FileSystemPort)
@@ -887,7 +889,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 del on_progress
 
         mock_course_gw = MagicMock(spec=CourseGateway)
-        mock_course_gw.populate_course_sections = AsyncMock(side_effect=lambda c: c)
+        mock_course_gw.get_course_sections = AsyncMock(return_value=[])
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(
             return_value=[RecordingContent(Path("rec.mp4"), 1, "https://rec/1")]
@@ -1359,6 +1361,9 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
 
         mock_course_gw = MagicMock(spec=CourseGateway)
         mock_course_gw.list_courses.return_value = [c1, c2]
+        mock_course_gw.get_course_sections = AsyncMock(
+            side_effect=lambda cid: c1.sections if cid == 1 else c2.sections
+        )
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings.side_effect = [
             RemoteServiceError("course 1 transient failure"),
@@ -1444,14 +1449,6 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
         dl = SelectiveFailingDownloader()
-        sync = IDATSync(
-            CourseRepository(MagicMock(spec=CourseGateway), mock_rec_gw, []),
-            DownloadManager([dl], mock_fs),
-            [[dl]],
-            mock_fs,
-            "Grabaciones",
-        )
-
         course = Course(
             id=1,
             name="Resilient Course",
@@ -1467,6 +1464,29 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 )
             ],
         )
+        bug_course = Course(
+            id=2,
+            name="Bug Course",
+            sections=[
+                CourseSection(
+                    id=2,
+                    name="S1",
+                    inline_contents=[StringContent(Path("bug.html"), 1, ["x"])],
+                )
+            ],
+        )
+        mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(
+            side_effect=lambda cid: course.sections if cid == 1 else bug_course.sections
+        )
+        sync = IDATSync(
+            CourseRepository(mock_course_gw, mock_rec_gw, []),
+            DownloadManager([dl], mock_fs),
+            [[dl]],
+            mock_fs,
+            "Grabaciones",
+        )
+
         events = [e async for e in sync.sync_course(course, Path("out"))]
         assert dl.downloaded == [Path("out/S1/ok.html")]
         failed = {
@@ -1479,22 +1499,13 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert isinstance(events[-1].error, (RemoteServiceError, FileSystemError))
 
         dl.bugs_fatal = True
-        bug_course = Course(
-            id=2,
-            name="Bug Course",
-            sections=[
-                CourseSection(
-                    id=2,
-                    name="S1",
-                    inline_contents=[StringContent(Path("bug.html"), 1, ["x"])],
-                )
-            ],
-        )
         with self.assertRaises(ExceptionGroup) as eg_ctx:
             _ = [e async for e in sync.sync_course(bug_course, Path("out2"))]
         assert [str(exc) for exc in eg_ctx.exception.exceptions] == ["internal bug"]
 
-    async def test_idat_sync_cancels_sibling_group_tasks_on_credentials_expired(self):  # pylint: disable=too-many-locals,too-many-statements
+    async def test_idat_sync_cancels_sibling_group_tasks_on_credentials_expired(
+        self,
+    ):  # pylint: disable=too-many-locals,too-many-statements
         """Cancel sibling groups when a task raises CredentialsExpiredError."""
         sibling_started = asyncio.Event()
         discovery_started = asyncio.Event()
@@ -1592,6 +1603,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             return []
 
         mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(return_value=c1.sections)
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings.side_effect = _slow_recordings
 
@@ -1646,6 +1658,15 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             raise CredentialsExpiredError("401 discovery expired")
 
         mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(
+            return_value=[
+                CourseSection(
+                    id=1,
+                    name="S1",
+                    inline_contents=[StringContent(Path("slow.html"), 1, ["a"])],
+                )
+            ]
+        )
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings.side_effect = _failing_recordings
         mock_fs = MagicMock(spec=FileSystemPort)
@@ -1662,13 +1683,6 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         course = Course(
             id=1,
             name="Discovery Auth Fail",
-            sections=[
-                CourseSection(
-                    id=1,
-                    name="S1",
-                    inline_contents=[StringContent(Path("slow.html"), 1, ["a"])],
-                )
-            ],
         )
         events: list[SyncEvent] = []
         with self.assertRaisesRegex(CredentialsExpiredError, "401 discovery expired"):
@@ -1681,14 +1695,13 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
     async def test_idat_sync_courses_isolates_pre_stream_error(self):
         """Isolate pre-stream IDATSyncError on course 1 and still sync course 2."""
         c1 = Course(id=1, name="Course One")
-        c2 = Course(
-            id=2,
-            name="Course Two",
-            sections=[CourseSection(id=2, name="S2")],
-        )
+        c2 = Course(id=2, name="Course Two")
         mock_course_gw = MagicMock(spec=CourseGateway)
-        mock_course_gw.populate_course_sections = AsyncMock(
-            side_effect=RemoteServiceError("pre-stream 503")
+        mock_course_gw.get_course_sections = AsyncMock(
+            side_effect=[
+                RemoteServiceError("pre-stream 503"),
+                [CourseSection(id=2, name="S2")],
+            ]
         )
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
@@ -1715,24 +1728,22 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         """Lazily populate sections and filter already-synced or empty artifacts."""
         c_lazy = Course(id=10, name="Lazy Course", category="IV.01.2026-III")
 
-        async def populate(course: Course) -> Course:
-            course.sections = [
-                CourseSection(
-                    id=1,
-                    name="S1",
-                    inline_contents=[
-                        StringContent(Path("empty.html"), 0, ["   "]),
-                        StringContent(Path("synced.html"), 100, ["ok"]),
-                        StringContent(Path("missing.html"), 100, ["new"]),
-                    ],
-                    modules=[],
-                )
-            ]
-            return course
+        sections_payload = [
+            CourseSection(
+                id=1,
+                name="S1",
+                inline_contents=[
+                    StringContent(Path("empty.html"), 0, ["   "]),
+                    StringContent(Path("synced.html"), 100, ["ok"]),
+                    StringContent(Path("missing.html"), 100, ["new"]),
+                ],
+                modules=[],
+            )
+        ]
 
         mock_course_gw = MagicMock(spec=CourseGateway)
         mock_course_gw.list_courses.return_value = [c_lazy]
-        mock_course_gw.populate_course_sections.side_effect = populate
+        mock_course_gw.get_course_sections = AsyncMock(return_value=sections_payload)
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings.return_value = []
 
@@ -1755,7 +1766,8 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 event async for event in sync.sync_course(c_lazy, course_dir)
             ]
 
-            mock_course_gw.populate_course_sections.assert_called_once_with(c_lazy)
+            mock_course_gw.get_course_sections.assert_awaited_once_with(c_lazy.id)
+            mock_course_gw.get_assignments.assert_not_called()
             missing_file = course_dir / "S1" / "missing.html"
             assert events[0] == CourseSyncStarted(c_lazy, course_dir)
             assert events[-1] == CourseSyncCompleted(c_lazy, None)
@@ -1955,23 +1967,202 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             assert target.read_text(encoding="utf-8") == "<p>Hola</p>"
             assert not part_path.exists()
 
-    async def test_idat_sync_sync_courses_invalidates_repository_cache_once(self):
-        """Invalidate repository cache once before iterating courses."""
+    async def test_idat_sync_lazy_assignments_ordering_skip_and_once_reuse(self):  # pylint: disable=too-many-locals
+        """Skip get_assignments when unused, fetch after sections, and reuse once."""
         call_order: list[str] = []
         mock_course_gw = MagicMock(spec=CourseGateway)
-        mock_course_gw.invalidate_cache.side_effect = lambda: call_order.append(
-            "invalidate"
-        )
 
-        async def _populate(course: Course) -> Course:
-            call_order.append(f"populate:{course.id}")
-            return course
+        async def _get_sections(course_id: int) -> list[CourseSection]:
+            call_order.append(f"sections:{course_id}")
+            if course_id == 1:
+                return [
+                    CourseSection(
+                        id=10,
+                        name="S1",
+                        inline_contents=[
+                            StringContent(Path("info.html"), 1, ["<p>1</p>"])
+                        ],
+                    )
+                ]
+            if course_id == 2:
+                return [
+                    CourseSection(
+                        id=20,
+                        name="S1",
+                        modules=[
+                            CourseModule(id=201, name="Tarea A", is_assignment=True)
+                        ],
+                    )
+                ]
+            return [
+                CourseSection(
+                    id=30,
+                    name="S1",
+                    modules=[CourseModule(id=301, name="Tarea B", is_assignment=True)],
+                )
+            ]
 
-        mock_course_gw.populate_course_sections = AsyncMock(side_effect=_populate)
+        async def _get_assignments() -> Assignments:
+            call_order.append("assignments")
+            return Assignments(
+                [
+                    Assignment(
+                        id=501,
+                        module_id=201,
+                        course_id=2,
+                        name="Tarea A",
+                        inline_contents=[
+                            StringContent(
+                                Path("Tarea A-[501]-intro.html"), 1, ["<p>A</p>"]
+                            )
+                        ],
+                    ),
+                    Assignment(
+                        id=502,
+                        module_id=301,
+                        course_id=3,
+                        name="Tarea B",
+                        inline_contents=[
+                            StringContent(
+                                Path("Tarea B-[502]-intro.html"), 1, ["<p>B</p>"]
+                            )
+                        ],
+                    ),
+                ]
+            )
+
+        mock_course_gw.get_course_sections = AsyncMock(side_effect=_get_sections)
+        mock_course_gw.get_assignments = AsyncMock(side_effect=_get_assignments)
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
 
         fs = LocalFileSystemAdapter()
+        str_dl = StringDownloader()
+        sync = IDATSync(
+            CourseRepository(mock_course_gw, mock_rec_gw, []),
+            DownloadManager([str_dl], fs),
+            [[str_dl]],
+            fs,
+            "Grabaciones",
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Syncing only a course without assignments never calls get_assignments
+            c_no_assign = Course(id=1, name="NoAssign")
+            _ = [e async for e in sync.sync_courses(tmpdir, [c_no_assign])]
+            mock_course_gw.get_assignments.assert_not_awaited()
+
+            call_order.clear()
+            c1 = Course(id=1, name="C1")
+            c2 = Course(id=2, name="C2")
+            c3 = Course(id=3, name="C3")
+            events = [e async for e in sync.sync_courses(tmpdir, [c1, c2, c3])]
+
+        assert call_order == ["sections:1", "sections:2", "assignments", "sections:3"]
+        mock_course_gw.get_assignments.assert_awaited_once()
+        discovered_c3 = [
+            e.path
+            for e in events
+            if isinstance(e, CourseFileDiscovered) and e.course.id == 3
+        ]
+        assert len(discovered_c3) == 1
+        assert discovered_c3[0].name == "Tarea B-[502]-intro.html"
+
+    async def test_idat_sync_isolates_assignment_remote_error_and_retries(self):
+        """Isolate assignment RemoteServiceError per course and retry later."""
+        mock_course_gw = MagicMock(spec=CourseGateway)
+
+        async def _get_sections(course_id: int) -> list[CourseSection]:
+            return [
+                CourseSection(
+                    id=course_id * 10,
+                    name="S1",
+                    inline_contents=[StringContent(Path("ok.html"), 1, ["<p>ok</p>"])],
+                    modules=[
+                        CourseModule(
+                            id=course_id * 100, name="Tarea", is_assignment=True
+                        )
+                    ],
+                )
+            ]
+
+        mock_course_gw.get_course_sections = AsyncMock(side_effect=_get_sections)
+        mock_course_gw.get_assignments = AsyncMock(
+            side_effect=[
+                RemoteServiceError("assignment 502"),
+                Assignments(
+                    [
+                        Assignment(
+                            id=9,
+                            module_id=200,
+                            course_id=2,
+                            name="Tarea",
+                            inline_contents=[
+                                StringContent(
+                                    Path("Tarea-[9]-intro.html"), 1, ["<p>b</p>"]
+                                )
+                            ],
+                        )
+                    ]
+                ),
+            ]
+        )
+        mock_rec_gw = MagicMock(spec=RecordingGateway)
+        mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
+
+        fs = LocalFileSystemAdapter()
+        str_dl = StringDownloader()
+        sync = IDATSync(
+            CourseRepository(mock_course_gw, mock_rec_gw, []),
+            DownloadManager([str_dl], fs),
+            [[str_dl]],
+            fs,
+            "Grabaciones",
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmpdir,
+            self.assertLogs("idat_sync", level=logging.ERROR) as log_cm,
+        ):
+            events = [
+                e
+                async for e in sync.sync_courses(
+                    tmpdir, [Course(id=1, name="C1"), Course(id=2, name="C2")]
+                )
+            ]
+            assert (Path(tmpdir) / "C1" / "S1" / "ok.html").is_file()
+            assert (
+                Path(tmpdir) / "C2" / "S1" / "Tarea-[200]" / "Tarea-[9]-intro.html"
+            ).is_file()
+
+        assert any(
+            "assignment 502" in msg or "Failed fetching assignments" in msg
+            for msg in log_cm.output
+        )
+        assert mock_course_gw.get_assignments.await_count == 2
+        completed = [e for e in events if isinstance(e, CourseSyncCompleted)]
+        assert isinstance(completed[0].error, RemoteServiceError)
+        assert completed[1].error is None
+
+    async def test_idat_sync_aborts_immediately_on_assignments_auth_expired(self):
+        """Abort remaining courses if get_assignments raises CredentialsExpiredError."""
+        mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(
+            return_value=[
+                CourseSection(
+                    id=10,
+                    name="S1",
+                    modules=[CourseModule(id=100, name="Tarea", is_assignment=True)],
+                )
+            ]
+        )
+        mock_course_gw.get_assignments = AsyncMock(
+            side_effect=CredentialsExpiredError("assignment 401")
+        )
+        mock_rec_gw = MagicMock(spec=RecordingGateway)
+        mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
+        fs = MagicMock(spec=FileSystemPort)
+        fs.scan_mtimes.return_value = {}
         sync = IDATSync(
             CourseRepository(mock_course_gw, mock_rec_gw, []),
             DownloadManager([], fs),
@@ -1980,12 +2171,19 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             "Grabaciones",
         )
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            courses = [Course(id=1, name="C1"), Course(id=2, name="C2")]
-            _ = [event async for event in sync.sync_courses(tmpdir, courses)]
+        events: list[SyncEvent] = []
+        with self.assertRaises(CredentialsExpiredError):
+            await _consume_events(
+                sync.sync_courses(
+                    Path("root"), [Course(id=1, name="C1"), Course(id=2, name="C2")]
+                ),
+                events,
+            )
 
-        mock_course_gw.invalidate_cache.assert_called_once_with()
-        assert call_order == ["invalidate", "populate:1", "populate:2"]
+        mock_course_gw.get_course_sections.assert_awaited_once_with(1)
+        completed = [e for e in events if isinstance(e, CourseSyncCompleted)]
+        assert len(completed) == 1
+        assert isinstance(completed[0].error, CredentialsExpiredError)
 
     async def test_idat_sync_aclose_and_context_manager_run_all_closers_once(self):
         """Run all registered closers once and surface the first error."""
@@ -2021,7 +2219,6 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         """Overlap discovery with downloads, disambiguate paths, and keep FIFO order."""
         long_name = f"{'L' * 96}.pdf"
         release_recordings = asyncio.Event()
-        fast_downloaded_before_discovery_done = False
 
         class TrackingDownloader(Downloader[MoodleContent]):
             """Downloader tracking whether downloads finish before discovery ends."""
@@ -2095,11 +2292,34 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                                 ModuleContent("1." + "x" * 98, "http://a/10", 86),
                             ],
                         ),
+                        CourseModule(id=5, name="Tarea", is_assignment=True),
                     ],
                 )
             ],
         )
         course_dir = Path("Course")
+        call_order: list[str] = []
+
+        async def _get_sections(_course_id: int) -> list[CourseSection]:
+            call_order.append("sections")
+            return course.sections
+
+        async def _slow_assignments() -> Assignments:
+            call_order.append("assignments")
+            await release_recordings.wait()
+            return Assignments(
+                [
+                    Assignment(
+                        id=50,
+                        module_id=5,
+                        course_id=1,
+                        name="Tarea",
+                        contents=[
+                            ModuleContent("enunciado.pdf", "http://a/assign", 88)
+                        ],
+                    )
+                ]
+            )
 
         async def _slow_recordings(_name: str) -> list[RecordingContent]:
             await release_recordings.wait()
@@ -2109,6 +2329,8 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             ]
 
         mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(side_effect=_get_sections)
+        mock_course_gw.get_assignments = AsyncMock(side_effect=_slow_assignments)
         mock_recording_gw = MagicMock(spec=RecordingGateway)
         mock_recording_gw.fetch_recordings = AsyncMock(side_effect=_slow_recordings)
         mock_strategy = MagicMock(spec=UrlContentStrategy)
@@ -2131,20 +2353,16 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             "Grabaciones",
         )
 
-        events: list[SyncEvent] = []
-        async for ev in sync.sync_course(course, course_dir):
-            events.append(ev)
-            if isinstance(ev, TaskDownloadCompleted) and not any(
-                isinstance(e, CourseDiscoveryCompleted) for e in events
-            ):
-                fast_downloaded_before_discovery_done = True
+        events = [ev async for ev in sync.sync_course(course, course_dir)]
 
-        assert fast_downloaded_before_discovery_done
+        assert call_order == ["sections", "assignments"]
+        discovery_idx = events.index(CourseDiscoveryCompleted(course, 0, 10))
+        assert any(isinstance(e, TaskDownloadCompleted) for e in events[:discovery_idx])
         discovered_paths = [
             e.path for e in events if isinstance(e, CourseFileDiscovered)
         ]
-        assert len(discovered_paths) == 9
-        assert len({p.as_posix().casefold() for p in discovered_paths}) == 9
+        assert len(discovered_paths) == 10
+        assert len({p.as_posix().casefold() for p in discovered_paths}) == 10
         for p in discovered_paths:
             assert len(p.name) <= 100
             assert events.index(
@@ -2155,8 +2373,9 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert Path("Course/Sec/Mod-[1]/Parte 1/guia (3).pdf") in discovered_paths
         assert Path(f"Course/Sec/Mod-[3]/{'L' * 92} (2).pdf") in discovered_paths
         assert Path(f"Course/Sec/Mod-[4]/1.{'x' * 94} (2)") in discovered_paths
+        assert Path("Course/Sec/Tarea-[5]/enunciado.pdf") in discovered_paths
         assert Path("Course/Grabaciones/Semana 1/video (2).mp4") in discovered_paths
-        assert CourseDiscoveryCompleted(course, 0, 9) in events
+        assert CourseDiscoveryCompleted(course, 0, 10) in events
         assert events[-1] == CourseSyncCompleted(course, None)
 
     async def test_idat_sync_throttles_progress_and_blocks_late_callbacks(self):  # pylint: disable=too-many-locals,too-many-statements
@@ -2208,7 +2427,20 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         mock_strategy.list_url_content = AsyncMock(
             side_effect=lambda url, fn, ts: [MoodleContent(Path(fn), ts, url)]
         )
+        cancel_mod = CourseModule(
+            id=11,
+            name="M1",
+            contents=[ModuleContent("slow.pdf", "https://a/3", 100)],
+        )
+        c_cancel = Course(
+            id=8,
+            name="CancelProgress",
+            sections=[CourseSection(id=1, name="S1", modules=[cancel_mod])],
+        )
         mock_course_gw = MagicMock(spec=CourseGateway)
+        mock_course_gw.get_course_sections = AsyncMock(
+            side_effect=lambda cid: course.sections if cid == 7 else c_cancel.sections
+        )
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
         repo = CourseRepository(mock_course_gw, mock_rec_gw, [mock_strategy])
@@ -2269,16 +2501,6 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         # Also verify stale callbacks after cancellation emit nothing
         cancel_started = asyncio.Event()
         cancel_cbs: list[ports.ProgressCallback] = []
-        cancel_mod = CourseModule(
-            id=11,
-            name="M1",
-            contents=[ModuleContent("slow.pdf", "https://a/3", 100)],
-        )
-        c_cancel = Course(
-            id=8,
-            name="CancelProgress",
-            sections=[CourseSection(id=1, name="S1", modules=[cancel_mod])],
-        )
 
         class HangingProgressDownloader(Downloader[MoodleContent]):
             """Hold download open until cancelled while saving callback."""
@@ -2471,16 +2693,17 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert len(suffixed) <= 100
         assert " (2)" in suffixed
 
-    async def test_idat_sync_sync_courses_refresh_clears_sections(self):
-        """Clear pre-populated Course.sections only when refresh=True."""
-        course_cached = Course(
-            id=1, name="Cached", sections=[CourseSection(id=10, name="Old")]
+    async def test_idat_sync_always_fetches_fresh_sections_and_removes_refresh(self):
+        """Unconditionally fetch fresh sections and reject removed refresh keyword."""
+        course = Course(
+            id=1,
+            name="Cached",
+            sections=[CourseSection(id=10, name="Old")],
+            assignments=[Assignment(id=99, module_id=1, course_id=1, name="Stale")],
         )
-        course_refreshed = Course(
-            id=2, name="Refreshed", sections=[CourseSection(id=20, name="Old")]
-        )
+        fresh_sections = [CourseSection(id=20, name="Fresh")]
         mock_course_gw = MagicMock(spec=CourseGateway)
-        mock_course_gw.populate_course_sections = AsyncMock(side_effect=lambda c: c)
+        mock_course_gw.get_course_sections = AsyncMock(return_value=fresh_sections)
         mock_rec_gw = MagicMock(spec=RecordingGateway)
         mock_rec_gw.fetch_recordings = AsyncMock(return_value=[])
         fs = MagicMock(spec=FileSystemPort)
@@ -2494,20 +2717,20 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         )
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            _ = [e async for e in sync.sync_courses(tmpdir, [course_cached])]
-            mock_course_gw.populate_course_sections.assert_not_awaited()
-            assert len(course_cached.sections) == 1
+            _ = [e async for e in sync.sync_course(course, Path(tmpdir) / "Cached")]
+            mock_course_gw.get_course_sections.assert_awaited_once_with(1)
+            assert course.sections == fresh_sections
+            assert not course.assignments
 
-            _ = [
-                e
-                async for e in sync.sync_courses(
-                    tmpdir, [course_refreshed], refresh=True
-                )
-            ]
-            mock_course_gw.populate_course_sections.assert_awaited_once_with(
-                course_refreshed
-            )
-            assert not course_refreshed.sections
+            with self.assertRaises(TypeError):
+                _ = [
+                    e
+                    async for e in sync.sync_courses(  # type: ignore[call-arg]  # pylint: disable=unexpected-keyword-arg
+                        tmpdir,
+                        [course],
+                        refresh=True,
+                    )
+                ]
 
 
 class TestPathDisambiguator(unittest.TestCase):
@@ -2675,6 +2898,100 @@ class TestContentPendingClassification(unittest.TestCase):
         )
         mock_fs.scan_mtimes.assert_not_called()
         mock_fs.ensure_dir.assert_not_called()
+
+
+class TestCourseAssignments(unittest.TestCase):
+    """Tests for Assignment, Assignments, and Course assignment helpers."""
+
+    def test_assignments_lookup_by_course_and_module(self):
+        """Assignments indexes items by course ID and (course_id, module_id)."""
+        assert not hasattr(Assignment, "cmid")
+        field_names = {f.name for f in dataclasses.fields(Assignment)}
+        assert field_names == {
+            "id",
+            "module_id",
+            "course_id",
+            "name",
+            "inline_contents",
+            "contents",
+        }
+
+        assignment_a = Assignment(id=10, module_id=101, course_id=1, name="Tarea 1")
+        assignment_hidden = Assignment(
+            id=11, module_id=999, course_id=1, name="Tarea Oculta"
+        )
+        assignment_other = Assignment(
+            id=20, module_id=201, course_id=2, name="Otro Curso"
+        )
+
+        collection = Assignments([assignment_a, assignment_hidden, assignment_other])
+        assert collection.for_course(1) == [assignment_a, assignment_hidden]
+        assert not collection.for_course(999)
+        assert collection.for_module(1, 101) is assignment_a
+        assert collection.for_module(1, 102) is None
+        assert collection.for_module(2, 101) is None
+
+    def test_course_has_and_apply_assignments_idempotently(self):
+        """Course.has_assignment_modules and apply_assignments match modules cleanly."""
+        intro_a = StringContent(Path("Tarea 1-[10]-intro.html"), 100, ["<p>Intro</p>"])
+        attach_a = ModuleContent("enunciado.pdf", "https://moodle/file.pdf", 200)
+        assignment_a = Assignment(
+            id=10,
+            module_id=101,
+            course_id=1,
+            name="Tarea 1",
+            inline_contents=[intro_a],
+            contents=[attach_a],
+        )
+        assignment_unmatched = Assignment(
+            id=11, module_id=999, course_id=1, name="Tarea Oculta"
+        )
+        collection = Assignments([assignment_a, assignment_unmatched])
+
+        mod_matched = CourseModule(id=101, name="Tarea 1", is_assignment=True)
+        mod_unmatched = CourseModule(id=102, name="Tarea 2", is_assignment=True)
+        mod_regular = CourseModule(
+            id=103,
+            name="Apuntes",
+            is_assignment=False,
+            contents=[ModuleContent("notes.pdf", "https://moodle/notes.pdf", 50)],
+        )
+
+        assert not Course(
+            id=2,
+            name="Base",
+            sections=[CourseSection(id=20, name="Unidad 1", modules=[mod_regular])],
+        ).has_assignment_modules()
+
+        course = Course(
+            id=1,
+            name="Algoritmos",
+            sections=[
+                CourseSection(
+                    id=10,
+                    name="Unidad 1",
+                    modules=[mod_matched, mod_unmatched, mod_regular],
+                )
+            ],
+        )
+        assert course.has_assignment_modules()
+        assert not course.assignments
+
+        course.apply_assignments(collection)
+        assert course.assignments == [assignment_a, assignment_unmatched]
+        assert mod_matched.assignment is assignment_a
+        assert mod_matched.inline_contents == [intro_a]
+        assert mod_matched.contents == [attach_a]
+        assert mod_unmatched.assignment is None
+        assert not mod_unmatched.inline_contents
+        assert not mod_unmatched.contents
+        assert mod_regular.assignment is None
+        assert [c.filename for c in mod_regular.contents] == ["notes.pdf"]
+
+        # Idempotent re-application
+        course.apply_assignments(collection)
+        assert mod_matched.inline_contents == [intro_a]
+        assert mod_matched.contents == [attach_a]
 
 
 if __name__ == "__main__":

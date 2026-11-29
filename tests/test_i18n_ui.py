@@ -352,8 +352,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 frame.to_dict()["status_msg"]
             )
 
-            async def clean_sync(_root, _courses, *, refresh=False):
-                _ = refresh
+            async def clean_sync(_root, _courses):
                 yield CourseSyncStarted(course, Path(tmpdir) / course.name)
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)
@@ -395,8 +394,7 @@ class TestSyncFrameMessages(unittest.TestCase):
             target = Path(tmpdir) / "file.pdf"
             dl_err = FileSystemError("disk full", operation="write")
 
-            async def failing_sync(_root, _courses, *, refresh=False):
-                _ = refresh
+            async def failing_sync(_root, _courses):
                 yield CourseSyncStarted(course, Path(tmpdir))
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)
@@ -442,8 +440,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 course = Course(id=1, name="Course 1")
                 started = asyncio.Event()
 
-                async def slow_sync(_root, _courses, *, refresh=False):
-                    _ = refresh
+                async def slow_sync(_root, _courses):
                     started.set()
                     await asyncio.Future()
                     yield  # pragma: no cover
@@ -473,8 +470,7 @@ class TestSyncFrameMessages(unittest.TestCase):
             course = Course(id=1, name="Course 1")
             target = Path(tmpdir) / "missing.pdf"
 
-            async def done_sync(_root, _courses, *, refresh=False):
-                _ = refresh
+            async def done_sync(_root, _courses):
                 yield CourseSyncStarted(course, Path(tmpdir))
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)

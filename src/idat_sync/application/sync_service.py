@@ -34,7 +34,7 @@ from idat_sync.application.ports import (
 )
 from idat_sync.application.task_orchestrator import TaskChannel
 from idat_sync.domain.content import Content
-from idat_sync.domain.course import Course
+from idat_sync.domain.course import Assignments, Course
 from idat_sync.domain.path_utils import PathDisambiguator, safe_filename
 from idat_sync.domain.sync import ContentSyncState
 
@@ -56,16 +56,36 @@ def _first_credentials_expired(exc: BaseException) -> CredentialsExpiredError | 
     return None
 
 
+def _make_lazy_assignments_loader(
+    get_assignments: Callable[[], Awaitable[Assignments]],
+) -> Callable[[], Awaitable[Assignments]]:
+    task: asyncio.Task[Assignments] | None = None
+
+    async def _load() -> Assignments:
+        nonlocal task
+        if task is None:
+            task = asyncio.create_task(get_assignments())
+        try:
+            return await task
+        except BaseException:
+            task = None
+            raise
+
+    return _load
+
+
 class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-instance-attributes
     """Per-course streaming state shared between discovery tasks and group workers."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913  # pylint: disable=too-many-arguments
         self,
         sync: "IDATSync",
         course: Course,
         course_path: Path,
         local_mtimes: Mapping[Path, int],
         errors: list[IDATSyncError],
+        *,
+        load_assignments: Callable[[], Awaitable[Assignments]],
     ) -> None:
         self._sync = sync
         self.course = course
@@ -73,6 +93,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         self.recordings_folder = course_path / sync.recordings_folder_name
         self.local_mtimes = local_mtimes
         self.errors = errors
+        self._load_assignments = load_assignments
         self.channel = TaskChannel(sync.downloader_groups)
         self.event_queue: asyncio.Queue[SyncEvent | None] = asyncio.Queue()
         self._disambiguator = PathDisambiguator()
@@ -100,6 +121,21 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         ):
             self._on_item(item)
 
+    async def _consume_assignments(self) -> None:
+        if not self.course.has_assignment_modules():
+            return
+        try:
+            assignments = await self._load_assignments()
+        except RemoteServiceError as exc:
+            _logger.exception("Failed fetching assignments for '%s'", self.course.name)
+            self.errors.append(exc)
+            return
+        self.course.apply_assignments(assignments)
+        async for item in self._sync.course_repository.stream_course_assignments(
+            self.course, self.course_path
+        ):
+            self._on_item(item)
+
     async def _consume_recordings(self) -> None:
         try:
             recordings = await self._sync.course_repository.get_recordings(
@@ -116,6 +152,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         try:
             async with asyncio.TaskGroup() as discovery_tg:
                 discovery_tg.create_task(self._consume_content())
+                discovery_tg.create_task(self._consume_assignments())
                 discovery_tg.create_task(self._consume_recordings())
             self.event_queue.put_nowait(
                 CourseDiscoveryCompleted(
@@ -224,8 +261,16 @@ class IDATSync:
         course_path: Path,
         local_mtimes: Mapping[Path, int],
         errors: list[IDATSyncError],
+        load_assignments: Callable[[], Awaitable[Assignments]],
     ) -> AsyncIterator[SyncEvent]:
-        run = _CourseStreamRun(self, course, course_path, local_mtimes, errors)
+        run = _CourseStreamRun(
+            self,
+            course,
+            course_path,
+            local_mtimes,
+            errors,
+            load_assignments=load_assignments,
+        )
         runner = asyncio.create_task(run.run())
         try:
             cred_error: CredentialsExpiredError | None = None
@@ -243,26 +288,29 @@ class IDATSync:
                 with contextlib.suppress(asyncio.CancelledError):
                     await runner
 
-    async def sync_course(
+    async def _sync_course(
         self,
         course: Course,
         course_dir: str | Path,
+        *,
+        load_assignments: Callable[[], Awaitable[Assignments]],
     ) -> AsyncIterator[SyncEvent]:
-        """Synchronize a single ``course`` into ``course_dir``, yielding SyncEvents."""
         course_path = Path(course_dir)
         recordings_folder = course_path / self.recordings_folder_name
         yield _emit(CourseSyncStarted(course, course_path))
         errors: list[IDATSyncError] = []
 
         try:
-            if not course.sections:
-                await self.course_repository.populate_course_sections(course)
+            course.sections = await self.course_repository.get_course_sections(
+                course.id
+            )
+            course.assignments = []
             self.file_system.ensure_dir(course_path)
             self.file_system.ensure_dir(recordings_folder)
             local_mtimes = self.file_system.scan_mtimes(course_path)
 
             async for event in self._stream_course(
-                course, course_path, local_mtimes, errors
+                course, course_path, local_mtimes, errors, load_assignments
             ):
                 yield event
         except IDATSyncError as exc:
@@ -271,22 +319,34 @@ class IDATSync:
 
         yield _emit(CourseSyncCompleted(course, errors[0] if errors else None))
 
+    async def sync_course(
+        self,
+        course: Course,
+        course_dir: str | Path,
+    ) -> AsyncIterator[SyncEvent]:
+        """Synchronize a single ``course`` into ``course_dir``, yielding SyncEvents."""
+        loader = _make_lazy_assignments_loader(self.course_repository.get_assignments)
+        async for event in self._sync_course(
+            course, course_dir, load_assignments=loader
+        ):
+            yield event
+
     async def sync_courses(
         self,
         root_folder: str | Path,
         courses: Sequence[Course],
-        *,
-        refresh: bool = False,
     ) -> AsyncIterator[SyncEvent]:
         """Synchronize all ``courses`` under ``root_folder``, yielding SyncEvents."""
-        self.course_repository.invalidate_cache()
         root_path = Path(root_folder)
+        load_assignments = _make_lazy_assignments_loader(
+            self.course_repository.get_assignments
+        )
         for course in courses:
-            if refresh:
-                course.sections.clear()
             course_dir = root_path / safe_filename(course.name)
             try:
-                async for event in self.sync_course(course, course_dir):
+                async for event in self._sync_course(
+                    course, course_dir, load_assignments=load_assignments
+                ):
                     yield event
             except CredentialsExpiredError:
                 raise

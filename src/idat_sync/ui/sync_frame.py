@@ -386,7 +386,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self._notify()
 
         first_error: IDATSyncError | None = None
-        async for event in idat_sync.sync_courses(path, targets, refresh=True):
+        async for event in idat_sync.sync_courses(path, targets):
             if (
                 isinstance(event, CourseSyncCompleted)
                 and event.error is not None

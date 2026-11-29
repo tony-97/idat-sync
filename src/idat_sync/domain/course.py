@@ -1,7 +1,7 @@
 """Curriculum domain models and academic term helpers."""
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 from idat_sync.domain.content import StringContent
@@ -21,6 +21,40 @@ class ModuleContent:
 
 
 @dataclass
+class Assignment:
+    """Represents a course assignment matched to a course module."""
+
+    id: int
+    module_id: int
+    course_id: int
+    name: str
+    inline_contents: list[StringContent] = field(default_factory=list)
+    contents: list[ModuleContent] = field(default_factory=list)
+
+
+class Assignments:
+    """Read-only indexed collection of assignments keyed by course and module."""
+
+    def __init__(self, items: Iterable[Assignment] = ()) -> None:
+        """Index ``items`` by course ID and ``(course_id, module_id)``."""
+        by_course: dict[int, list[Assignment]] = {}
+        by_module: dict[tuple[int, int], Assignment] = {}
+        for item in items:
+            by_course.setdefault(item.course_id, []).append(item)
+            by_module[(item.course_id, item.module_id)] = item
+        self._by_course = {cid: tuple(group) for cid, group in by_course.items()}
+        self._by_module = by_module
+
+    def for_course(self, course_id: int) -> list[Assignment]:
+        """Return all assignments belonging to ``course_id``."""
+        return list(self._by_course.get(course_id, ()))
+
+    def for_module(self, course_id: int, module_id: int) -> Assignment | None:
+        """Return the assignment matching ``(course_id, module_id)``, if any."""
+        return self._by_module.get((course_id, module_id))
+
+
+@dataclass
 class CourseModule:
     """Represents a module / activity within a course section."""
 
@@ -28,6 +62,8 @@ class CourseModule:
     name: str
     inline_contents: list[StringContent] = field(default_factory=list)
     contents: list[ModuleContent] = field(default_factory=list)
+    is_assignment: bool = False
+    assignment: Assignment | None = None
 
 
 @dataclass
@@ -48,6 +84,32 @@ class Course:
     name: str
     sections: list[CourseSection] = field(default_factory=list)
     category: str = ""
+    assignments: list[Assignment] = field(default_factory=list)
+
+    def has_assignment_modules(self) -> bool:
+        """Return whether any section contains an assignment module."""
+        return any(
+            module.is_assignment
+            for section in self.sections
+            for module in section.modules
+        )
+
+    def apply_assignments(self, assignments: Assignments) -> None:
+        """Attach matching assignments onto this course and its assignment modules."""
+        self.assignments = assignments.for_course(self.id)
+        for section in self.sections:
+            for module in section.modules:
+                if not module.is_assignment:
+                    continue
+                matched = assignments.for_module(self.id, module.id)
+                if matched is None:
+                    module.assignment = None
+                    module.inline_contents = []
+                    module.contents = []
+                    continue
+                module.assignment = matched
+                module.inline_contents = list(matched.inline_contents)
+                module.contents = list(matched.contents)
 
 
 def _match_course_term(course: Course) -> re.Match[str] | None:
@@ -100,6 +162,8 @@ def get_in_progress_course_ids(courses: Sequence[Course]) -> set[int]:
 
 
 __all__ = [
+    "Assignment",
+    "Assignments",
     "Course",
     "CourseModule",
     "CourseSection",

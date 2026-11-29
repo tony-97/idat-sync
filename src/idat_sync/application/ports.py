@@ -25,7 +25,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from idat_sync.domain.content import RecordingContent
-    from idat_sync.domain.course import Course
+    from idat_sync.domain.course import Assignments, Course, CourseSection
 
 ProgressCallback = Callable[[int, int | None], None]
 
@@ -119,12 +119,12 @@ class CourseGateway(Protocol):
         """Return all enrolled courses."""
         ...
 
-    async def populate_course_sections(self, course: Course) -> Course:
-        """Populate sections and modules on ``course``."""
+    async def get_course_sections(self, course_id: int) -> list[CourseSection]:
+        """Return sections and modules for ``course_id``."""
         ...
 
-    def invalidate_cache(self) -> None:
-        """Clear any cached course metadata."""
+    async def get_assignments(self) -> Assignments:
+        """Return all assignments across enrolled courses."""
         ...
 
 
