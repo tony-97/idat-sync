@@ -8,7 +8,7 @@ version = 1.0.0
 icon.filename = %(source.dir)s/idat_sync/ui/icon.png
 icon.adaptive_foreground.filename = android/icon_fg.png
 icon.adaptive_background.filename = android/icon_bg.png
-requirements = python3,android,pyjnius,openssl,certifi,requests,urllib3,idna,charset-normalizer==3.3.2,bottle,typing_extensions,proxy_tools,pywebview,httpx,office365-rest-python-client>=3.3.1,platformdirs,yt-dlp,ffmpeg,tzdata
+requirements = python3,android,pyjnius,openssl,certifi,requests,urllib3,idna,charset-normalizer==3.3.2,bottle,typing_extensions,proxy_tools,pywebview,httpx,anyio,office365-rest-python-client>=3.3.1,platformdirs,yt-dlp,ffmpeg,tzdata
 p4a.bootstrap = sdl2
 orientation = portrait
 fullscreen = 0

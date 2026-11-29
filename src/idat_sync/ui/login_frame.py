@@ -112,5 +112,15 @@ class LoginFrame(AppFrame):
             except IDATSyncError as exc:
                 _logger.error("Login error: %s", exc)  # noqa: TRY400
                 self.error, self.error_msg = format_ui_error_pair(exc)
+            except Exception as exc:
+                _logger.exception("Unexpected login error")
+                leaf: BaseException = exc
+                while nested := getattr(leaf, "exceptions", ()):
+                    leaf = nested[0]
+                self.error = (
+                    f"{type(leaf).__name__}: {leaf}"
+                    if str(leaf)
+                    else type(leaf).__name__
+                )
             else:
                 self.app.switch_to_sync()

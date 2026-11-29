@@ -761,6 +761,20 @@ class TestLoginFrame(unittest.TestCase):
             assert alias_name in exceptions.__all__
             assert alias_name in ports.__all__
 
+    def test_do_login_surfaces_unexpected_exception(self):
+        """Unexpected non-IDATSyncError exceptions must surface on the login screen."""
+        mock_auth = MagicMock(spec=AuthService)
+        mock_auth.login = AsyncMock(
+            side_effect=ExceptionGroup(
+                "unhandled", [RuntimeError("JavaException: boom")]
+            )
+        )
+        app = self._create_app()
+        frame = LoginFrame(app, mock_auth)  # type: ignore[arg-type]
+        asyncio.run(frame.do_login("user@idat.edu.pe", "secret"))
+        assert frame.is_login is False
+        assert "boom" in frame.error
+
     def test_exception_structured_metadata_defaults_and_keyword_args(self):
         """Verify default and explicit keyword-only attributes on IDATSyncError."""
         auth_default = AuthenticationError("bad creds")

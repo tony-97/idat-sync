@@ -125,6 +125,7 @@ class TestBuildozerSpec(unittest.TestCase):
             "charset-normalizer==3.3.2",
             "pywebview",
             "httpx",
+            "anyio",
             "office365-rest-python-client>=3.3.1",
             "yt-dlp",
             "ffmpeg",
