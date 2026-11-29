@@ -259,7 +259,5 @@ jobs:
           body_path: CHANGELOG.md
           files: |
             dist/idat_sync-*
-            dist/*.whl
-            dist/*.tar.gz
             dist/*.apk
           generate_release_notes: true
