@@ -207,6 +207,9 @@ class TestPrunePybundle(unittest.TestCase):
             f"{SITE_PACKAGES}/yt_dlp/extractor/common.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/commonprotocols.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/generic.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/adobepass.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/afreecatv.pyc": b"x",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/openload.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/youtube/_base.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/lazy_extractors.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.pyc": b"old",
@@ -232,6 +235,9 @@ class TestPrunePybundle(unittest.TestCase):
             f"{SITE_PACKAGES}/yt_dlp/extractor/commonprotocols.pyc",
             f"{SITE_PACKAGES}/yt_dlp/extractor/generic.pyc",
             f"{SITE_PACKAGES}/yt_dlp/extractor/sharepoint.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/adobepass.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/afreecatv.pyc",
+            f"{SITE_PACKAGES}/yt_dlp/extractor/openload.pyc",
             f"{SITE_PACKAGES}/yt_dlp/extractor/youtube/_base.pyc",
             f"{SITE_PACKAGES}/yt_dlp/extractor/_extractors.py",
         ):
@@ -415,13 +421,49 @@ def _collect_extractor_imports(spec: importlib.machinery.ModuleSpec) -> list[str
     return found
 
 
+_EXTRACTOR_REGISTRY_MODULES = frozenset(
+    {
+        "yt_dlp.extractor",
+        "yt_dlp.extractor.extractors",
+        "yt_dlp.extractor._extractors",
+        "yt_dlp.extractor.lazy_extractors",
+    }
+)
+
+
+def _collect_yt_dlp_core_extractor_seeds() -> list[str]:
+    """Return yt_dlp.extractor.* modules imported directly by yt_dlp core."""
+    yt_dlp_spec = importlib.util.find_spec("yt_dlp")
+    assert yt_dlp_spec is not None
+    assert yt_dlp_spec.origin is not None
+    root = Path(yt_dlp_spec.origin).parent
+    seeds: list[str] = []
+    for py_path in sorted(root.rglob("*.py")):
+        rel = py_path.relative_to(root)
+        if rel.parts[0] == "extractor":
+            continue
+        mod_parts = list(rel.with_suffix("").parts)
+        if mod_parts[-1] == "__init__":
+            mod_parts.pop()
+        mod_name = ".".join(["yt_dlp", *mod_parts])
+        spec = _find_spec_safe(mod_name)
+        if spec is None or spec.origin is None:
+            continue
+        seeds.extend(
+            target
+            for target in _collect_extractor_imports(spec)
+            if target not in _EXTRACTOR_REGISTRY_MODULES
+        )
+    return seeds
+
+
 def _trace_yt_dlp_extractor_closure(seeds: tuple[str, ...]) -> set[str]:
     """Trace transitive yt_dlp.extractor.* imports from seed modules via AST."""
     visited: set[str] = set()
     queue = list(seeds)
     while queue:
         mod = queue.pop()
-        if mod in visited:
+        if mod in visited or mod in _EXTRACTOR_REGISTRY_MODULES:
             continue
         spec = _find_spec_safe(mod)
         if spec is None or spec.origin is None or not spec.origin.endswith(".py"):
@@ -430,7 +472,7 @@ def _trace_yt_dlp_extractor_closure(seeds: tuple[str, ...]) -> set[str]:
         queue.extend(
             target
             for target in _collect_extractor_imports(spec)
-            if target not in visited
+            if target not in visited and target not in _EXTRACTOR_REGISTRY_MODULES
         )
     return visited
 
@@ -456,10 +498,11 @@ class TestLiveDependencyContract(unittest.TestCase):
         ]
         assert disallowed == []
 
-    def test_yt_dlp_allowlist_covers_sharepoint_and_generic_closure(self) -> None:
-        """Transitive yt_dlp.extractor imports of SharePointIE/GenericIE are allowed."""
+    def test_yt_dlp_allowlist_covers_core_and_sharepoint_closure(self) -> None:
+        """Transitive yt_dlp.extractor imports of core + SharePoint/Generic pass."""
+        core_seeds = _collect_yt_dlp_core_extractor_seeds()
         closure = _trace_yt_dlp_extractor_closure(
-            ("yt_dlp.extractor.sharepoint", "yt_dlp.extractor.generic")
+            ("yt_dlp.extractor.sharepoint", "yt_dlp.extractor.generic", *core_seeds)
         )
         assert "yt_dlp.extractor.sharepoint" in closure
         assert "yt_dlp.extractor.generic" in closure

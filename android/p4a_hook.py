@@ -48,6 +48,10 @@ YT_DLP_EXTRACTOR_ALLOWLIST_MODULES = frozenset(
         "yt_dlp.extractor.commonprotocols",
         "yt_dlp.extractor.generic",
         "yt_dlp.extractor.sharepoint",
+        # Top-level imports inside yt_dlp core (__init__, YoutubeDL, downloader.soop).
+        "yt_dlp.extractor.adobepass",
+        "yt_dlp.extractor.afreecatv",
+        "yt_dlp.extractor.openload",
     }
 )
 YT_DLP_EXTRACTOR_ALLOWLIST_PREFIXES = ("yt_dlp.extractor.youtube",)
