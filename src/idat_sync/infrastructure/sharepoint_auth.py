@@ -393,9 +393,18 @@ class AndroidWebViewDriver:
         jnius = importlib.import_module("jnius")
         autoclass = jnius.autoclass
         activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        webview_cls = autoclass("android.webkit.WebView")
+        # Bypass pywebview's partial (True, True) stubs in pyjnius's class cache.
+        webview_cls = autoclass(
+            "android.webkit.WebView",
+            include_protected=False,
+            include_private=False,
+        )
         client_cls = autoclass("android.webkit.WebViewClient")
-        view_cls = autoclass("android.view.View")
+        view_cls = autoclass(
+            "android.view.View",
+            include_protected=False,
+            include_private=False,
+        )
         params_cls = autoclass("android.view.ViewGroup$LayoutParams")
 
         wv = webview_cls(activity)
@@ -494,7 +503,9 @@ class AndroidWebViewDriver:
         def _destroy() -> None:
             parent = wv.getParent()
             if parent is not None:
-                parent.removeView(wv)
+                jnius = importlib.import_module("jnius")
+                # View.getParent() returns ViewParent, which lacks removeView.
+                jnius.cast("android.view.ViewGroup", parent).removeView(wv)
             wv.destroy()
 
         await asyncio.to_thread(self._run_on_ui_thread, _destroy)

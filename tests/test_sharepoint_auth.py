@@ -776,13 +776,32 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
 def _make_fake_android_env():
     mock_settings = MagicMock()
     mock_parent = MagicMock()
+    mock_view_parent = types.SimpleNamespace()
     mock_wv = MagicMock()
     mock_wv.getSettings.return_value = mock_settings
     mock_wv.getUrl.return_value = (
         "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
     )
-    mock_wv.getParent.return_value = mock_parent
+    # View.getParent() returns ViewParent, which does not expose removeView.
+    mock_wv.getParent.return_value = mock_view_parent
     mock_wv.evaluateJavascript.side_effect = lambda _s, cb: cb.onReceiveValue("true")
+
+    # Simulate pywebview's partial (True, True) stubs lacking View members.
+    stub_wv = MagicMock(
+        spec=[
+            "getSettings",
+            "setWebViewClient",
+            "loadUrl",
+            "getUrl",
+            "evaluateJavascript",
+            "destroy",
+        ]
+    )
+    stub_wv.getSettings.return_value = mock_settings
+    stub_classes = {
+        "android.webkit.WebView": MagicMock(return_value=stub_wv),
+        "android.view.View": types.SimpleNamespace(),
+    }
 
     mock_activity = MagicMock()
     mock_cookie_mgr = MagicMock()
@@ -802,11 +821,27 @@ def _make_fake_android_env():
         ),
     }
 
+    def _autoclass(
+        name: str,
+        *,
+        include_protected: bool = True,
+        include_private: bool = True,
+    ) -> Any:
+        if (include_protected or include_private) and name in stub_classes:
+            return stub_classes[name]
+        return classes[name]
+
+    def _cast(dest: str, obj: Any) -> Any:
+        if dest == "android.view.ViewGroup" and obj is mock_view_parent:
+            return mock_parent
+        return types.SimpleNamespace()
+
     class _FakePythonJavaClass:  # pylint: disable=too-few-public-methods
         pass
 
     fake_jnius = types.SimpleNamespace(
-        autoclass=lambda name: classes[name],
+        autoclass=_autoclass,
+        cast=_cast,
         PythonJavaClass=_FakePythonJavaClass,
         java_method=lambda _sig: lambda fn: fn,
     )
