@@ -31,3 +31,10 @@ export const Icon: Component<{ name: IconName; size?: number }> = (props) => (
     <path d={PATHS[props.name]} />
   </svg>
 );
+
+export const Spinner: Component<{ class: string }> = (props) => (
+  <span
+    class={`inline-block rounded-full border-2 border-current border-r-transparent animate-spin ${props.class}`}
+    aria-hidden="true"
+  />
+);

@@ -3,6 +3,7 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  onCleanup,
   type Component,
 } from "solid-js";
 import { appState } from "./bridge";
@@ -23,7 +24,11 @@ export const App: Component = () => {
   const [activityOpen, setActivityOpen] = createSignal(false);
   const [flashFileId, setFlashFileId] = createSignal<string | null>(null);
 
-  const isDesktop = () => window.matchMedia("(min-width: 960px)").matches;
+  const desktopMql = window.matchMedia("(min-width: 60rem)");
+  const [isDesktop, setIsDesktop] = createSignal(desktopMql.matches);
+  const onDesktopChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+  desktopMql.addEventListener("change", onDesktopChange);
+  onCleanup(() => desktopMql.removeEventListener("change", onDesktopChange));
 
   let wasSyncing = false;
   createEffect(() => {
@@ -96,11 +101,12 @@ export const App: Component = () => {
     appState.view === "sync" && Boolean(appState.folder_path);
 
   return (
-    <div class="win">
+    <div class="h-full flex flex-col bg-surface overflow-hidden pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
       <Show when={showWorkspace()} fallback={<AuthOnboarding />}>
-        <div class="body">
+        <div class="flex-1 min-h-0 flex flex-col desk:grid desk:grid-cols-[auto_minmax(0,1fr)_auto] desk:grid-rows-[auto_minmax(0,1fr)_auto]">
           <Sidebar
             activeCourseId={activeCourseId}
+            isDesktop={isDesktop}
             desktopOpen={desktopSidebarOpen}
             mobileOpen={mobileSidebarOpen}
             activityOpen={activityOpen}

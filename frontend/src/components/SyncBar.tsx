@@ -2,6 +2,8 @@ import { Show, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import { t, tCount, tMessage } from "../i18n";
 import { Icon } from "./Icons";
+import { Button } from "./ui/Button";
+import { ProgressBar } from "./ui/ProgressBar";
 
 interface SyncBarProps {
   onToggleActivity: () => void;
@@ -19,7 +21,13 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
 
   return (
     <div
-      class={`syncbar${appState.is_syncing ? " run" : appState.error ? " err" : ""}`}
+      class={`flex-none flex items-center gap-2.5 px-3.5 py-2.5 border-b border-border cursor-pointer desk:col-span-full desk:row-start-3 desk:border-b-0 desk:border-t ${
+        appState.is_syncing
+          ? "bg-accent-soft"
+          : appState.error
+            ? "bg-err-soft"
+            : "bg-surface-alt"
+      }`}
       onClick={() => props.onToggleActivity()}
     >
       <Show
@@ -29,8 +37,8 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
             when={appState.error}
             fallback={
               <>
-                <div class="sbm">
-                  <b>
+                <div class="flex-1 min-w-0 flex flex-col gap-1">
+                  <b class="font-[650] flex gap-1.5 items-center">
                     <Show
                       when={
                         appState.status_msg
@@ -38,21 +46,20 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                           : appState.status === "Sync done."
                       }
                     >
-                      <span class="ck">
+                      <span class="text-ok grid">
                         <Icon name="check" size={15} />
                       </span>
                     </Show>
                     {statusText() || t("sync.ready")}
                   </b>
-                  <span>
+                  <span class="text-xs text-muted">
                     {selectedCount() > 0
                       ? tCount("sync.selected", selectedCount())
                       : t("sync.fallbackActiveTerm")}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  class="btn pri"
+                <Button
+                  variant="primary"
                   disabled={!appState.can_sync}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -61,18 +68,21 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                 >
                   <Icon name="dl" size={14} />
                   {t("sync.sync")}
-                </button>
+                </Button>
               </>
             }
           >
-            <div class="sbm">
-              <b style={{ color: "var(--err)" }}>
+            <div class="flex-1 min-w-0 flex flex-col gap-1">
+              <b class="font-[650] flex gap-1.5 items-center text-err">
                 <Icon name="alert" size={14} />
                 {appState.auth_expired
                   ? t("sync.credentialsExpired")
                   : t("sync.errorTitle")}
               </b>
-              <span class="sbn" title={errorText()}>
+              <span
+                class="text-xs text-muted truncate"
+                title={errorText()}
+              >
                 {errorText()}
               </span>
             </div>
@@ -82,9 +92,8 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                 <Show
                   when={!appState.courses_loaded}
                   fallback={
-                    <button
-                      type="button"
-                      class="btn pri"
+                    <Button
+                      variant="primary"
                       disabled={!appState.can_sync}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -92,72 +101,67 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                       }}
                     >
                       {t("common.retry")}
-                    </button>
+                    </Button>
                   }
                 >
-                  <button
-                    type="button"
-                    class="btn pri"
+                  <Button
+                    variant="primary"
                     onClick={(e) => {
                       e.stopPropagation();
                       callApi("retry_load");
                     }}
                   >
                     {t("common.retry")}
-                  </button>
+                  </Button>
                 </Show>
               }
             >
-              <button
-                type="button"
-                class="btn danger"
+              <Button
+                variant="danger"
                 onClick={(e) => {
                   e.stopPropagation();
                   callApi("logout");
                 }}
               >
                 {t("sidebar.logout")}
-              </button>
+              </Button>
             </Show>
           </Show>
         }
       >
-        <div class="sbm">
-          <div class="sbt">
-            <b>
+        <div class="flex-1 min-w-0 flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2 min-w-0">
+            <b class="font-[650] min-w-0 truncate flex-1">
               {act().downloading.length > 0
                 ? tCount("sync.downloadingCount", act().downloading.length)
                 : statusText() || t("sync.syncing")}
             </b>
-            <span>
+            <span class="flex-none whitespace-nowrap text-xs text-muted">
               {t("sync.queuedPercent", {
                 queued: act().queued.length,
                 percent: act().percent,
               })}
             </span>
           </div>
-          <div class="bar">
-            <u
-              class={act().total_pending === 0 ? "indet" : ""}
-              style={{
-                width: act().total_pending === 0 ? "40%" : `${act().percent}%`,
-              }}
-            />
+          <ProgressBar
+            percent={act().percent}
+            indeterminate={act().total_pending === 0}
+          />
+          <div class="text-xs text-muted truncate">
+            {activeNames() || statusText() || "…"}
           </div>
-          <div class="sbn">{activeNames() || statusText() || "…"}</div>
         </div>
-        <button
-          type="button"
-          class="btn danger"
+        <Button
+          variant="danger"
           onClick={(e) => {
             e.stopPropagation();
             callApi("cancel_sync");
           }}
         >
           {t("sync.cancel")}
-        </button>
+        </Button>
       </Show>
-      <span class="chev">
+      <span class="text-muted grid">
         <Icon name="chev" />
       </span>
     </div>

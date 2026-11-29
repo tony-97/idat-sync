@@ -11,9 +11,14 @@ import { t, tCount, tRowStatus } from "../i18n";
 import type { CourseNode, RowStatus } from "../types";
 import { Icon } from "./Icons";
 import { LocaleToggle } from "./LocaleToggle";
+import { Badge, type Tone } from "./ui/Badge";
+import { Button } from "./ui/Button";
+import { Checkbox, type CheckState } from "./ui/Checkbox";
+import { Scrim } from "./ui/Scrim";
 
 interface SidebarProps {
   activeCourseId: () => number | null;
+  isDesktop: () => boolean;
   desktopOpen: () => boolean;
   mobileOpen: () => boolean;
   activityOpen: () => boolean;
@@ -30,7 +35,7 @@ const ACTIVE_STATUSES = new Set<RowStatus>([
   "Syncing",
 ]);
 
-function courseBadge(course: CourseNode): { cls: string; text: string; ok?: boolean } {
+function courseBadge(course: CourseNode): { tone: Tone; text: string; ok?: boolean } {
   const files = collectFiles(course.children);
   const failed = files.filter((f) => f.status === "Failed").length;
   const active = files.filter((f) => f.status === "Downloading").length;
@@ -38,18 +43,18 @@ function courseBadge(course: CourseNode): { cls: string; text: string; ok?: bool
     (f) => f.status === "New" || f.status === "Outdated",
   ).length;
   if (ACTIVE_STATUSES.has(course.status) || active > 0) {
-    return { cls: "bdg acc", text: course.progress || "…" };
+    return { tone: "accent", text: course.progress || "…" };
   }
   if (course.status === "Failed" || failed > 0) {
-    return { cls: "bdg err", text: String(failed || "!") };
+    return { tone: "err", text: String(failed || "!") };
   }
   if (pending > 0) {
-    return { cls: "bdg warn", text: String(pending) };
+    return { tone: "warn", text: String(pending) };
   }
   if (course.status === "Completed" || course.status === "Synced") {
-    return { cls: "bdg ok", text: "", ok: true };
+    return { tone: "ok", text: "", ok: true };
   }
-  return { cls: "bdg", text: "" };
+  return { tone: "muted", text: "" };
 }
 
 export const Sidebar: Component<SidebarProps> = (props) => {
@@ -77,119 +82,117 @@ export const Sidebar: Component<SidebarProps> = (props) => {
     return act.downloading.length + act.queued.length + act.failed.length;
   });
 
-  const activityBadgeClass = createMemo(() => {
+  const activityBadgeTone = createMemo<Tone>(() => {
     const act = appState.activity;
     if (act.failed.length > 0 && act.downloading.length === 0 && act.queued.length === 0) {
-      return "bdg err";
+      return "err";
     }
-    return "bdg acc";
+    return "accent";
   });
 
   return (
     <>
-      <div class="pathbar">
-        <button
-          type="button"
-          class={`btn pbtn${props.desktopOpen() ? " d-on" : ""}${props.mobileOpen() ? " m-on" : ""}`}
+      <div class="flex-none flex items-center gap-2.5 px-3.5 py-2.5 border-b border-border bg-surface-alt max-sm:flex-wrap max-sm:gap-y-2 max-sm:gap-x-2.5 desk:col-span-full desk:row-start-1">
+        <Button
+          active={props.isDesktop() ? props.desktopOpen() : props.mobileOpen()}
           title={t("sidebar.toggleCourses")}
           onClick={props.onToggleSidebar}
         >
           <Icon name="sidebar" size={15} />
           <span>{t("sidebar.courses")}</span>
-          <span class="bdg">
+          <Badge>
             {selectedCount()}/{appState.courses.length}
-          </span>
-        </button>
+          </Badge>
+        </Button>
 
-        <div class="pathfolder">
-          <span class="pi">
+        <div class="flex-1 min-w-0 flex items-center gap-2.5 max-sm:order-3 max-sm:flex-[1_0_100%]">
+          <span class="text-accent grid max-xs:hidden">
             <Icon name="folder" size={20} />
           </span>
-          <div class="pp">
-            <small>{t("sidebar.localFolder")}</small>
-            <b title={appState.folder_path}>{appState.folder_path}</b>
+          <div class="flex-1 min-w-0">
+            <small class="block text-xs text-muted">{t("sidebar.localFolder")}</small>
+            <b
+              class="block truncate text-[13px] font-[650]"
+              title={appState.folder_path}
+            >
+              {appState.folder_path}
+            </b>
           </div>
-          <button
-            type="button"
-            class="btn"
+          <Button
             disabled={appState.is_syncing}
             onClick={() => callApi("browse_folder")}
           >
             {t("sidebar.changeFolder")}
-          </button>
+          </Button>
         </div>
 
-        <div class="pactions">
-          <button
-            type="button"
-            class={`btn pbtn${props.activityOpen() ? " on" : ""}`}
+        <div class="flex gap-1.5 flex-none max-sm:ml-auto">
+          <Button
+            active={props.activityOpen()}
             title={t("activity.toggle")}
             onClick={props.onToggleActivity}
           >
             <Icon name="activity" size={15} />
             <span>{t("activity.title")}</span>
             <Show when={activityBadgeCount() > 0}>
-              <span class={activityBadgeClass()}>{activityBadgeCount()}</span>
+              <Badge tone={activityBadgeTone()}>{activityBadgeCount()}</Badge>
             </Show>
-          </button>
+          </Button>
           <LocaleToggle />
-          <button
-            type="button"
-            class="btn ico"
+          <Button
+            size="icon"
             title={t("theme.toggle")}
             onClick={toggleTheme}
           >
             <Icon name="moon" />
-          </button>
-          <button
-            type="button"
-            class="btn ico"
+          </Button>
+          <Button
+            size="icon"
             title={t("sidebar.logout")}
             disabled={appState.is_syncing}
             onClick={() => callApi("logout")}
           >
             <Icon name="logout" />
-          </button>
+          </Button>
         </div>
       </div>
 
-      <div
-        class={`scrim${props.mobileOpen() ? " on" : ""}`}
-        onClick={props.onCloseMobile}
-      />
+      <Scrim open={props.mobileOpen()} onClick={props.onCloseMobile} class="desk:hidden" />
 
       <nav
-        class={`courses${props.mobileOpen() ? " open" : ""}${props.desktopOpen() ? "" : " collapsed"}`}
+        class={`fixed inset-y-0 left-0 w-[min(85vw,300px)] bg-surface-alt border-r border-border shadow-[8px_0_30px_rgb(0_0_0/0.25)] transition-transform duration-250 z-20 flex flex-col min-h-0 pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)] desk:static desk:col-start-1 desk:row-start-2 desk:w-[280px] desk:translate-x-0 desk:shadow-none desk:z-auto desk:p-0 desk:overflow-hidden ${
+          props.mobileOpen() ? "translate-x-0" : "-translate-x-[105%]"
+        }${props.desktopOpen() ? "" : " desk:hidden"}`}
       >
-        <div class="cl">
-          <div class="chd">
-            <div class="chd-l">
-              <b>{t("sidebar.coursesByTerm")}</b>
-              <span class="bdg">
+        <div class="flex-1 overflow-y-auto min-h-0 px-3 pt-1.5 pb-3">
+          <div class="flex flex-col gap-1 px-0.5 pt-1.5 pb-1 text-xs text-muted whitespace-nowrap">
+            <div class="flex items-center gap-1.5 min-h-6">
+              <b class="font-[650]">{t("sidebar.coursesByTerm")}</b>
+              <Badge>
                 {selectedCount()}/{appState.courses.length}
-              </span>
-              <button
-                type="button"
-                class="btn ico mo"
+              </Badge>
+              <Button
+                size="icon"
+                class="ml-auto desk:hidden"
                 title={t("common.close")}
                 onClick={props.onCloseMobile}
               >
                 <Icon name="x" size={14} />
-              </button>
+              </Button>
             </div>
-            <div class="chd-r">
+            <div class="flex items-center gap-1.5 min-h-6">
               <button
                 type="button"
-                class="lnk"
+                class="text-accent font-semibold text-xs cursor-pointer disabled:opacity-45 disabled:cursor-default"
                 disabled={appState.is_syncing}
                 onClick={() => callApi("select_in_progress")}
               >
                 {t("sidebar.activeTerm")}
               </button>
-              <span class="sep">·</span>
+              <span class="text-muted">·</span>
               <button
                 type="button"
-                class="lnk"
+                class="text-accent font-semibold text-xs cursor-pointer disabled:opacity-45 disabled:cursor-default"
                 disabled={selectedCount() === 0 || appState.is_syncing}
                 onClick={() => callApi("clear_selection")}
               >
@@ -202,43 +205,39 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             {(group) => {
               const checkedInTerm = () =>
                 group.courses.filter((c) => c.checked).length;
-              const triState = () => {
+              const triState = (): CheckState => {
                 const n = checkedInTerm();
                 if (n === group.courses.length && n > 0) return "on";
                 if (n > 0) return "mix";
-                return "";
+                return "off";
               };
               const collapsed = () => isTermCollapsed(group.term);
               const termLabel = () =>
                 group.term === OTHER_TERM ? t("term.other") : group.term;
 
               return (
-                <div class={`term${collapsed() ? "" : " open"}`}>
-                  <div class="th">
-                    <button
-                      type="button"
-                      class="cb"
+                <div>
+                  <div class="flex items-center mt-1.5">
+                    <Checkbox
+                      state={triState()}
                       title={t("sidebar.selectAllInTerm", { term: termLabel() })}
                       disabled={appState.is_syncing}
                       onClick={() => callApi("toggle_term", group.term)}
-                    >
-                      <i class={`bx ${triState()}`}>
-                        <Show when={triState() === "on"}>
-                          <Icon name="check" size={12} />
-                        </Show>
-                        <Show when={triState() === "mix"}>
-                          <u />
-                        </Show>
-                      </i>
-                    </button>
+                    />
                     <button
                       type="button"
-                      class="tbt"
+                      class="flex-1 min-w-0 flex items-center gap-2 py-2 px-1.5 rounded-lg hover:bg-border cursor-pointer text-left"
                       onClick={() => toggleTermFold(group.term)}
                     >
-                      <Icon name="chev" size={14} />
-                      <b>{termLabel()}</b>
-                      <small>
+                      <span
+                        class={`flex-none text-muted transition-transform duration-150 ${
+                          collapsed() ? "" : "rotate-90"
+                        }`}
+                      >
+                        <Icon name="chev" size={14} />
+                      </span>
+                      <b class="text-[12.5px] font-[650] whitespace-nowrap">{termLabel()}</b>
+                      <small class="flex-1 whitespace-nowrap text-xs text-muted">
                         {tCount("sidebar.courseCount", group.courses.length)}
                       </small>
                     </button>
@@ -249,42 +248,39 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                       {(course) => {
                         const badge = () => courseBadge(course);
                         return (
-                          <div class="crow">
-                            <button
-                              type="button"
-                              class="cb"
+                          <div class="flex items-center mb-1.5">
+                            <Checkbox
+                              state={course.checked ? "on" : "off"}
                               title={t("sidebar.selectCourse")}
                               disabled={appState.is_syncing}
                               onClick={() => callApi("toggle_course", course.id)}
-                            >
-                              <i class={`bx ${course.checked ? "on" : ""}`}>
-                                <Show when={course.checked}>
-                                  <Icon name="check" size={12} />
-                                </Show>
-                              </i>
-                            </button>
+                            />
                             <button
                               type="button"
-                              class={`course${props.activeCourseId() === course.id ? " on" : ""}`}
+                              class={`relative flex-1 min-w-0 flex items-center gap-2.5 px-[11px] py-[9px] border rounded-[10px] cursor-pointer text-left ${
+                                props.activeCourseId() === course.id
+                                  ? "border-accent bg-accent-soft"
+                                  : "border-border bg-surface"
+                              }`}
                               title={course.name}
                               onClick={() => {
                                 props.onSelectCourse(course.id);
                               }}
                             >
                               <span
-                                class="dot"
+                                class="w-2.5 h-2.5 rounded-full flex-none inline-block"
                                 style={{ background: courseColor(course.id) }}
                               />
-                              <span class="cn">
-                                <b>{course.name}</b>
-                                <small>{tRowStatus(course.status)}</small>
+                              <span class="flex-1 min-w-0 flex flex-col">
+                                <b class="truncate text-[13px] font-[650]">{course.name}</b>
+                                <small class="text-xs text-muted">{tRowStatus(course.status)}</small>
                               </span>
                               <Show when={badge().ok || badge().text}>
-                                <span class={badge().cls}>
+                                <Badge tone={badge().tone}>
                                   <Show when={badge().ok} fallback={badge().text}>
                                     <Icon name="check" size={12} />
                                   </Show>
-                                </span>
+                                </Badge>
                               </Show>
                             </button>
                           </div>

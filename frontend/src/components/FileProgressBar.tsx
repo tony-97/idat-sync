@@ -2,6 +2,7 @@ import type { Component } from "solid-js";
 import { progressById } from "../bridge";
 import { formatBytes, formatSpeed } from "../format";
 import { t } from "../i18n";
+import { ProgressBar } from "./ui/ProgressBar";
 
 interface FileProgressBarProps {
   id: string;
@@ -35,14 +36,11 @@ export const FileProgressBar: Component<FileProgressBarProps> = (props) => {
   };
 
   return (
-    <div class="fp">
-      <div class="bar">
-        <u
-          class={indet() ? "indet" : ""}
-          style={{ width: indet() ? "40%" : `${pct()}%` }}
-        />
-      </div>
-      <span class="pt">{text()}</span>
+    <div class="flex items-center gap-2 mt-1">
+      <ProgressBar class="flex-1" percent={pct()} indeterminate={indet()} />
+      <span class="text-[11.5px] text-muted tabular-nums whitespace-nowrap">
+        {text()}
+      </span>
     </div>
   );
 };

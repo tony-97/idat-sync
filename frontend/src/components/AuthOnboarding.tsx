@@ -1,9 +1,50 @@
-import { Show, createSignal, type Component } from "solid-js";
+import { Show, createSignal, type Component, type JSX } from "solid-js";
 import { appState, callApi } from "../bridge";
 import { toggleTheme } from "../format";
 import { t, tMessage } from "../i18n";
-import { Icon } from "./Icons";
+import { Icon, Spinner } from "./Icons";
 import { LocaleToggle } from "./LocaleToggle";
+import { Button } from "./ui/Button";
+import { ProgressBar } from "./ui/ProgressBar";
+
+const CARD_CLASS = "max-w-[420px] w-full flex flex-col items-center gap-3";
+const INPUT_BASE =
+  "font-[inherit] w-full px-3 border border-border rounded-lg bg-surface text-ink placeholder:text-muted/70 focus:outline-2 focus:-outline-offset-1 focus:outline-accent focus:border-accent";
+const INPUT_CLASS = `${INPUT_BASE} text-[15px] font-medium h-[42px]`;
+const OTP_INPUT_CLASS = `${INPUT_BASE} h-[54px] pl-[0.45em] text-center tracking-[0.45em] text-2xl font-bold tabular-nums`;
+
+const OnboardingHeader: Component<{
+  icon: JSX.Element;
+  title: string;
+  subtitle: string;
+}> = (props) => (
+  <>
+    <div class="w-16 h-16 rounded-[18px] bg-accent-soft text-accent grid place-items-center">
+      {props.icon}
+    </div>
+    <h1 class="mt-1.5 text-[22px] leading-[1.2]">{props.title}</h1>
+    <p class="m-0 text-muted">{props.subtitle}</p>
+  </>
+);
+
+const ErrorNote: Component<{ text: string }> = (props) => (
+  <Show when={props.text}>
+    <div class="w-full px-3 py-[9px] rounded-lg text-[13px] text-left bg-err-soft text-err">
+      {props.text}
+    </div>
+  </Show>
+);
+
+const LoadingCard: Component<{ title: string; subtitle: string }> = (props) => (
+  <div class={CARD_CLASS}>
+    <OnboardingHeader
+      icon={<Spinner class="w-[26px] h-[26px]" />}
+      title={props.title}
+      subtitle={props.subtitle}
+    />
+    <ProgressBar indeterminate class="w-[260px]" />
+  </div>
+);
 
 export const AuthOnboarding: Component = () => {
   const [username, setUsername] = createSignal(appState.username);
@@ -44,27 +85,21 @@ export const AuthOnboarding: Component = () => {
   };
 
   return (
-    <div class="onb">
-      <div class="onb-tools">
+    <div class="flex-1 grid place-items-center p-6 text-center relative">
+      <div class="absolute top-3.5 right-3.5 flex gap-1.5">
         <LocaleToggle />
-        <button
-          type="button"
-          class="btn ico"
-          title={t("theme.toggle")}
-          onClick={toggleTheme}
-        >
+        <Button size="icon" title={t("theme.toggle")} onClick={toggleTheme}>
           <Icon name="moon" />
-        </button>
+        </Button>
         <Show when={appState.view === "sync"}>
-          <button
-            type="button"
-            class="btn ico"
+          <Button
+            size="icon"
             title={t("sidebar.logout")}
             disabled={appState.is_syncing}
             onClick={() => callApi("logout")}
           >
             <Icon name="logout" />
-          </button>
+          </Button>
         </Show>
       </div>
 
@@ -72,14 +107,14 @@ export const AuthOnboarding: Component = () => {
         <Show
           when={!appState.mfa_open}
           fallback={
-            <form class="ob" onSubmit={submitMfa}>
-              <div class="obi">
-                <Icon name="shield" size={30} />
-              </div>
-              <h1>{t("auth.mfaTitle")}</h1>
-              <p>{t("auth.mfaPrompt")}</p>
+            <form class={CARD_CLASS} onSubmit={submitMfa}>
+              <OnboardingHeader
+                icon={<Icon name="shield" size={30} />}
+                title={t("auth.mfaTitle")}
+                subtitle={t("auth.mfaPrompt")}
+              />
               <input
-                class="otp"
+                class={OTP_INPUT_CLASS}
                 inputmode="numeric"
                 maxlength="6"
                 autocomplete="one-time-code"
@@ -90,16 +125,19 @@ export const AuthOnboarding: Component = () => {
                 }
                 autofocus
               />
-              <Show when={errorText()}>
-                <div class="note err">{errorText()}</div>
-              </Show>
-              <button type="submit" class="btn pri lg w">
+              <ErrorNote text={errorText()} />
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                class="w-full justify-center"
+              >
                 {t("auth.mfaSubmit")}
-              </button>
-              <div class="rs">
+              </Button>
+              <div class="flex gap-3 flex-wrap justify-center">
                 <button
                   type="button"
-                  class="lnk"
+                  class="text-accent font-semibold text-[13px] cursor-pointer"
                   onClick={() => {
                     setMfaCode("");
                     setLocalErr("");
@@ -115,27 +153,22 @@ export const AuthOnboarding: Component = () => {
           <Show
             when={!appState.is_login}
             fallback={
-              <div class="ob">
-                <div class="obi">
-                  <i class="spin" style={{ width: "26px", height: "26px" }} />
-                </div>
-                <h1>{t("auth.signingIn")}</h1>
-                <p>{t("auth.signingInHint")}</p>
-                <div class="bar">
-                  <u class="indet" />
-                </div>
-              </div>
+              <LoadingCard
+                title={t("auth.signingIn")}
+                subtitle={t("auth.signingInHint")}
+              />
             }
           >
-            <form class="ob" onSubmit={submitLogin}>
-              <div class="obi">
-                <Icon name="dl" size={30} />
-              </div>
-              <h1>{t("auth.title")}</h1>
-              <p>{t("auth.subtitle")}</p>
-              <label class="fld">
+            <form class={CARD_CLASS} onSubmit={submitLogin}>
+              <OnboardingHeader
+                icon={<Icon name="dl" size={30} />}
+                title={t("auth.title")}
+                subtitle={t("auth.subtitle")}
+              />
+              <label class="w-full flex flex-col gap-1.5 text-left text-[13px] font-semibold">
                 {t("auth.usernameLabel")}
                 <input
+                  class={INPUT_CLASS}
                   autocomplete="username"
                   placeholder={t("auth.usernamePlaceholder")}
                   value={username()}
@@ -143,27 +176,35 @@ export const AuthOnboarding: Component = () => {
                   autofocus
                 />
               </label>
-              <label class="fld">
+              <label class="w-full flex flex-col gap-1.5 text-left text-[13px] font-semibold">
                 {t("auth.passwordLabel")}
-                <div class="pw">
+                <div class="relative">
                   <input
+                    class={`${INPUT_CLASS} pr-[70px]`}
                     type={showPw() ? "text" : "password"}
                     autocomplete="current-password"
                     placeholder={t("auth.passwordPlaceholder")}
                     value={password()}
                     onInput={(e) => setPassword(e.currentTarget.value)}
                   />
-                  <button type="button" onClick={() => setShowPw((v) => !v)}>
+                  <button
+                    type="button"
+                    class="absolute right-0 top-0 h-[42px] px-3.5 text-accent text-[13px] font-semibold cursor-pointer"
+                    onClick={() => setShowPw((v) => !v)}
+                  >
                     {showPw() ? t("auth.hidePassword") : t("auth.showPassword")}
                   </button>
                 </div>
               </label>
-              <Show when={errorText()}>
-                <div class="note err">{errorText()}</div>
-              </Show>
-              <button type="submit" class="btn pri lg w">
+              <ErrorNote text={errorText()} />
+              <Button
+                type="submit"
+                variant="primary"
+                size="lg"
+                class="w-full justify-center"
+              >
                 {t("auth.signIn")}
-              </button>
+              </Button>
             </form>
           </Show>
         </Show>
@@ -173,65 +214,51 @@ export const AuthOnboarding: Component = () => {
         <Show
           when={!appState.courses_loaded && appState.is_syncing}
           fallback={
-            <div class="ob">
-              <div class="obi">
-                <Icon name={appState.error ? "alert" : "folder"} size={30} />
-              </div>
-              <h1>{t("onboarding.title")}</h1>
-              <p>{t("onboarding.body")}</p>
-              <Show when={appState.error_msg || appState.error}>
-                <div class="note err">
-                  {tMessage(appState.error_msg, appState.error)}
-                </div>
-              </Show>
-              <div class="rs">
+            <div class={CARD_CLASS}>
+              <OnboardingHeader
+                icon={<Icon name={appState.error ? "alert" : "folder"} size={30} />}
+                title={t("onboarding.title")}
+                subtitle={t("onboarding.body")}
+              />
+              <ErrorNote text={tMessage(appState.error_msg, appState.error)} />
+              <div class="flex gap-3 flex-wrap justify-center">
                 <Show
                   when={!appState.courses_loaded && appState.error}
                   fallback={
-                    <button
-                      type="button"
-                      class="btn pri lg"
+                    <Button
+                      variant="primary"
+                      size="lg"
                       onClick={() => callApi("browse_folder")}
                     >
                       {t("onboarding.chooseFolder")}
-                    </button>
+                    </Button>
                   }
                 >
-                  <button
-                    type="button"
-                    class="btn pri lg"
+                  <Button
+                    variant="primary"
+                    size="lg"
                     onClick={() => callApi("retry_load")}
                   >
                     {t("common.retry")}
-                  </button>
+                  </Button>
                 </Show>
                 <Show when={appState.auth_expired || (!appState.courses_loaded && appState.error)}>
-                  <button
-                    type="button"
-                    class="btn lg"
-                    onClick={() => callApi("logout")}
-                  >
+                  <Button size="lg" onClick={() => callApi("logout")}>
                     {t("sidebar.logout")}
-                  </button>
+                  </Button>
                 </Show>
               </div>
-              <small>{t("onboarding.changeAnytime")}</small>
+              <small class="text-xs text-muted">{t("onboarding.changeAnytime")}</small>
             </div>
           }
         >
-          <div class="ob">
-            <div class="obi">
-              <i class="spin" style={{ width: "26px", height: "26px" }} />
-            </div>
-            <h1>{t("onboarding.loadingTitle")}</h1>
-            <p>
-              {tMessage(appState.status_msg, appState.status) ||
-                t("onboarding.connecting")}
-            </p>
-            <div class="bar">
-              <u class="indet" />
-            </div>
-          </div>
+          <LoadingCard
+            title={t("onboarding.loadingTitle")}
+            subtitle={
+              tMessage(appState.status_msg, appState.status) ||
+              t("onboarding.connecting")
+            }
+          />
         </Show>
       </Show>
     </div>

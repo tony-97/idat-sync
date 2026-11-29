@@ -1526,31 +1526,21 @@ class TestSyncFrame(unittest.TestCase):
         assert "selbar" not in html
         assert ".ctog" not in html
         assert "ctog" not in html
-        assert (
-            html.count("grid-column:1/-1") >= 2
-            or html.count("grid-column: 1 / -1") >= 2
-            or (
-                ".pathbar{grid-area:1/1/auto/-1}" in html
-                and "grid-area:3/1/auto/-1" in html
-            )
-        )
-        assert ".sbt>b{" in html or ".sbt > b {" in html
+        assert "desk:col-span-full" in html
+        assert "grid-column:1/-1" in html or "grid-column: 1 / -1" in html
         assert "text-overflow:ellipsis" in html
-        assert ".sbt>span{" in html or ".sbt > span {" in html
-        assert ".chd{" in html
-        assert "max-width:639px" in html or "max-width: 639px" in html
+        assert "40rem" in html
         assert "Active term" in html
         assert "Clear" in html
         assert "Courses by term" in html
         assert "Toggle courses" in html
         assert "Toggle activity" in html
-        assert "min-width: 960px" in html or "min-width:960px" in html
+        assert "min-width: 60rem" in html or "min-width:60rem" in html
         assert (
             "grid-template-rows:auto minmax(0,1fr) auto" in html
             or "grid-template-rows: auto minmax(0, 1fr) auto" in html
             or "grid-template:auto minmax(0,1fr) auto/" in html
         )
-        assert ".mni{" in html or ".mni {" in html
 
     def test_sync_frame_on_close_cancels_load_and_sync_tasks(self):  # noqa: PLR0915  # pylint: disable=too-many-statements
         """Cancel active load_idat_sync and do_sync tasks on SyncFrame.aclose."""
