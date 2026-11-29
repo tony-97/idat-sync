@@ -45,6 +45,7 @@ def _folder_dialog_type() -> Any:  # noqa: ANN401
 def _android_system_theme() -> str | None:
     if not is_android():
         return None
+    theme: str | None = None
     try:
         jnius = importlib.import_module("jnius")
         activity = jnius.autoclass("org.kivy.android.PythonActivity").mActivity
@@ -54,12 +55,12 @@ def _android_system_theme() -> str | None:
             & config_cls.UI_MODE_NIGHT_MASK
         )
         if night == config_cls.UI_MODE_NIGHT_YES:
-            return "dark"
-        if night == config_cls.UI_MODE_NIGHT_NO:
-            return "light"
+            theme = "dark"
+        elif night == config_cls.UI_MODE_NIGHT_NO:
+            theme = "light"
     except Exception:
         return None
-    return None
+    return theme
 
 
 def _icon_resource_name() -> str | None:
