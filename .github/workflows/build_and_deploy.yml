@@ -258,6 +258,10 @@ jobs:
         with:
           body_path: CHANGELOG.md
           files: |
-            dist/idat_sync-*
+            dist/idat_sync-macOS.dmg
+            dist/idat_sync-Windows.exe
+            dist/idat_sync-Linux
+            dist/*.whl
+            dist/*.tar.gz
             dist/*.apk
           generate_release_notes: true
