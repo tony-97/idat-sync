@@ -749,6 +749,11 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
         assert mocks.settings.setJavaScriptEnabled.call_args.args == (True,)
         assert mocks.settings.setDomStorageEnabled.call_args.args == (True,)
         mocks.settings.setUserAgentString.assert_called_once_with(WEBVIEW_USER_AGENT)
+        assert mocks.cookie_manager.setAcceptCookie.call_args.args == (True,)
+        assert mocks.cookie_manager.setAcceptThirdPartyCookies.call_args.args == (
+            mocks.wv,
+            True,
+        )
         mocks.wv.setWebViewClient.assert_called_once_with(mocks.client_cls.return_value)
         mocks.wv.setVisibility.assert_called_once_with(4)
         mocks.params_cls.assert_called_once_with(1, 1)
@@ -781,6 +786,9 @@ def _make_fake_android_env():
         activity=MagicMock(),
         client_cls=MagicMock(),
         params_cls=MagicMock(return_value="params-1x1"),
+        cookie_manager=MagicMock(
+            getCookie=MagicMock(return_value="FedAuth=a=1; rtFa=b2")
+        ),
     )
     view_parent = types.SimpleNamespace()
     mocks.wv.getSettings.return_value = mocks.settings
@@ -817,11 +825,7 @@ def _make_fake_android_env():
         "android.view.View": types.SimpleNamespace(INVISIBLE=4),
         "android.view.ViewGroup$LayoutParams": mocks.params_cls,
         "android.webkit.CookieManager": types.SimpleNamespace(
-            getInstance=MagicMock(
-                return_value=MagicMock(
-                    getCookie=MagicMock(return_value="FedAuth=a=1; rtFa=b2")
-                )
-            )
+            getInstance=MagicMock(return_value=mocks.cookie_manager)
         ),
     }
 

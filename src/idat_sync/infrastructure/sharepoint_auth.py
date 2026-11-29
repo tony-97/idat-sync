@@ -412,6 +412,10 @@ class AndroidWebViewDriver:
         settings.setJavaScriptEnabled(True)
         settings.setDomStorageEnabled(True)
         settings.setUserAgentString(WEBVIEW_USER_AGENT)
+        # pywebview defaults to private_mode=True and disables process-wide cookies.
+        cookie_manager = autoclass("android.webkit.CookieManager").getInstance()
+        cookie_manager.setAcceptCookie(True)
+        cookie_manager.setAcceptThirdPartyCookies(wv, True)  # noqa: FBT003
         # Standard WebViewClient avoids PyWebViewClient POST body stripping.
         wv.setWebViewClient(client_cls())
         # Keep View.INVISIBLE (not View.GONE) so JS timers stay active.
