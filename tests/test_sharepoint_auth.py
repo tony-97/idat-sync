@@ -774,50 +774,54 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
 
 
 def _make_fake_android_env():
-    mock_settings = MagicMock()
-    mock_parent = MagicMock()
-    mock_view_parent = types.SimpleNamespace()
-    mock_wv = MagicMock()
-    mock_wv.getSettings.return_value = mock_settings
-    mock_wv.getUrl.return_value = (
+    mocks = types.SimpleNamespace(
+        settings=MagicMock(),
+        parent=MagicMock(),
+        wv=MagicMock(),
+        activity=MagicMock(),
+        client_cls=MagicMock(),
+        params_cls=MagicMock(return_value="params-1x1"),
+    )
+    view_parent = types.SimpleNamespace()
+    mocks.wv.getSettings.return_value = mocks.settings
+    mocks.wv.getUrl.return_value = (
         "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
     )
     # View.getParent() returns ViewParent, which does not expose removeView.
-    mock_wv.getParent.return_value = mock_view_parent
-    mock_wv.evaluateJavascript.side_effect = lambda _s, cb: cb.onReceiveValue("true")
+    mocks.wv.getParent.return_value = view_parent
+    mocks.wv.evaluateJavascript.side_effect = lambda _s, cb: cb.onReceiveValue("true")
 
     # Simulate pywebview's partial (True, True) stubs lacking View members.
-    stub_wv = MagicMock(
-        spec=[
-            "getSettings",
-            "setWebViewClient",
-            "loadUrl",
-            "getUrl",
-            "evaluateJavascript",
-            "destroy",
-        ]
-    )
-    stub_wv.getSettings.return_value = mock_settings
     stub_classes = {
-        "android.webkit.WebView": MagicMock(return_value=stub_wv),
+        "android.webkit.WebView": MagicMock(
+            return_value=MagicMock(
+                spec=[
+                    "getSettings",
+                    "setWebViewClient",
+                    "loadUrl",
+                    "getUrl",
+                    "evaluateJavascript",
+                    "destroy",
+                ],
+                getSettings=MagicMock(return_value=mocks.settings),
+            )
+        ),
         "android.view.View": types.SimpleNamespace(),
     }
-
-    mock_activity = MagicMock()
-    mock_cookie_mgr = MagicMock()
-    mock_cookie_mgr.getCookie.return_value = "FedAuth=a=1; rtFa=b2"
-    mock_client_cls = MagicMock()
-    mock_params_cls = MagicMock(return_value="params-1x1")
     classes = {
         "org.kivy.android.PythonActivity": types.SimpleNamespace(
-            mActivity=mock_activity
+            mActivity=mocks.activity
         ),
-        "android.webkit.WebView": MagicMock(return_value=mock_wv),
-        "android.webkit.WebViewClient": mock_client_cls,
+        "android.webkit.WebView": MagicMock(return_value=mocks.wv),
+        "android.webkit.WebViewClient": mocks.client_cls,
         "android.view.View": types.SimpleNamespace(INVISIBLE=4),
-        "android.view.ViewGroup$LayoutParams": mock_params_cls,
+        "android.view.ViewGroup$LayoutParams": mocks.params_cls,
         "android.webkit.CookieManager": types.SimpleNamespace(
-            getInstance=MagicMock(return_value=mock_cookie_mgr)
+            getInstance=MagicMock(
+                return_value=MagicMock(
+                    getCookie=MagicMock(return_value="FedAuth=a=1; rtFa=b2")
+                )
+            )
         ),
     }
 
@@ -832,8 +836,8 @@ def _make_fake_android_env():
         return classes[name]
 
     def _cast(dest: str, obj: Any) -> Any:
-        if dest == "android.view.ViewGroup" and obj is mock_view_parent:
-            return mock_parent
+        if dest == "android.view.ViewGroup" and obj is view_parent:
+            return mocks.parent
         return types.SimpleNamespace()
 
     class _FakePythonJavaClass:  # pylint: disable=too-few-public-methods
@@ -853,12 +857,4 @@ def _make_fake_android_env():
             return types.SimpleNamespace(run_on_ui_thread=lambda fn: fn)
         raise ImportError(name)
 
-    mocks = types.SimpleNamespace(
-        settings=mock_settings,
-        parent=mock_parent,
-        wv=mock_wv,
-        activity=mock_activity,
-        client_cls=mock_client_cls,
-        params_cls=mock_params_cls,
-    )
     return mocks, _fake_import
