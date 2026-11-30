@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from idat_sync.application.ports import CredentialStoreError, IDATSyncError
 from idat_sync.ui.base import AppFrame
-from idat_sync.ui.error_format import format_ui_error_pair
+from idat_sync.ui.error_format import format_ui_error_pair, format_unexpected_error
 
 if TYPE_CHECKING:
     from idat_sync.application.auth_service import AuthService
@@ -114,13 +114,6 @@ class LoginFrame(AppFrame):
                 self.error, self.error_msg = format_ui_error_pair(exc)
             except Exception as exc:
                 _logger.exception("Unexpected login error")
-                leaf: BaseException = exc
-                while nested := getattr(leaf, "exceptions", ()):
-                    leaf = nested[0]
-                self.error = (
-                    f"{type(leaf).__name__}: {leaf}"
-                    if str(leaf)
-                    else type(leaf).__name__
-                )
+                self.error = format_unexpected_error(exc)
             else:
                 self.app.switch_to_sync()

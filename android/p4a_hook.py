@@ -28,6 +28,20 @@ OFFICE365_ALLOWLIST_MODULES = frozenset(
         "office365.directory",
         "office365.directory.applications",
         "office365.directory.applications.app_ids",
+        # Runtime-imported by office365.runtime.paths.{service_operation,v4.entity}
+        # and office365.runtime.types.{public_error,public_inner_error}.
+        "office365.onedrive",
+        "office365.onedrive.internal",
+        "office365.onedrive.internal.paths",
+        "office365.onedrive.internal.paths.children",
+        "office365.onedrive.internal.paths.root",
+        "office365.onedrive.internal.paths.url",
+        "office365.onedrive.operations",
+        "office365.onedrive.operations.public_error_detail",
+        "office365.teams",
+        "office365.teams.internal",
+        "office365.teams.internal.paths",
+        "office365.teams.internal.paths.joined_teams",
     }
 )
 

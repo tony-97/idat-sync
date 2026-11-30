@@ -517,6 +517,81 @@ def _trace_yt_dlp_extractor_closure(seeds: tuple[str, ...]) -> set[str]:
     return visited
 
 
+def _collect_office365_runtime_imports(
+    spec: importlib.machinery.ModuleSpec,
+) -> list[str]:
+    """Return non-TYPE_CHECKING office365.* imports in ``spec``."""
+    assert spec.origin is not None
+    tree = ast.parse(Path(spec.origin).read_text(encoding="utf-8"))
+    found: list[str] = []
+    for top in tree.body:
+        if isinstance(top, ast.If) and (
+            (isinstance(top.test, ast.Name) and top.test.id == "TYPE_CHECKING")
+            or (
+                isinstance(top.test, ast.Attribute) and top.test.attr == "TYPE_CHECKING"
+            )
+        ):
+            continue
+        for node in ast.walk(top):
+            if isinstance(node, ast.Import):
+                found.extend(
+                    alias.name
+                    for alias in node.names
+                    if alias.name == "office365" or alias.name.startswith("office365.")
+                )
+            elif isinstance(node, ast.ImportFrom):
+                if node.level:
+                    rel = "." * node.level + (node.module or "")
+                    target = importlib.util.resolve_name(rel, spec.parent or "")
+                else:
+                    target = node.module or ""
+                if target == "office365" or target.startswith("office365."):
+                    found.append(target)
+                    found.extend(
+                        f"{target}.{alias.name}"
+                        for alias in node.names
+                        if alias.name != "*"
+                        and _find_spec_safe(f"{target}.{alias.name}") is not None
+                    )
+    return found
+
+
+def _trace_office365_runtime_closure() -> set[str]:
+    """Trace transitive runtime office365.* imports from office365.runtime.*."""
+    runtime_spec = importlib.util.find_spec("office365.runtime")
+    assert runtime_spec is not None
+    assert runtime_spec.origin is not None
+    root = Path(runtime_spec.origin).parent
+    queue: list[str] = []
+    for py_path in sorted(root.rglob("*.py")):
+        parts = list(py_path.relative_to(root).with_suffix("").parts)
+        if parts[-1] == "__init__":
+            parts.pop()
+        queue.append(".".join(["office365", "runtime", *parts]))
+
+    visited: set[str] = set()
+    while queue:
+        mod = queue.pop()
+        if mod in visited:
+            continue
+        spec = _find_spec_safe(mod)
+        if spec is None or spec.origin is None or not spec.origin.endswith(".py"):
+            continue
+        visited.add(mod)
+        mod_parts = mod.split(".")
+        queue.extend(
+            ".".join(mod_parts[:i])
+            for i in range(1, len(mod_parts))
+            if ".".join(mod_parts[:i]) not in visited
+        )
+        queue.extend(
+            target
+            for target in _collect_office365_runtime_imports(spec)
+            if target not in visited
+        )
+    return visited
+
+
 class TestLiveDependencyContract(unittest.TestCase):
     """Verify hook allowlists cover installed office365 and yt_dlp imports."""
 
@@ -535,6 +610,18 @@ class TestLiveDependencyContract(unittest.TestCase):
             name
             for name in imported
             if not p4a_hook.is_allowed_office365_module(name)
+        ]
+        assert disallowed == []
+
+    def test_office365_allowlist_covers_runtime_lazy_imports(self) -> None:
+        """Lazy office365.* imports inside office365.runtime.* are allowlisted."""
+        closure = _trace_office365_runtime_closure()
+        assert "office365.onedrive.internal.paths.url" in closure
+        assert "office365.onedrive.internal.paths.root" in closure
+        disallowed = [
+            mod
+            for mod in sorted(closure)
+            if not p4a_hook.is_allowed_office365_module(mod)
         ]
         assert disallowed == []
 

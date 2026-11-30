@@ -84,6 +84,14 @@ def format_ui_error_message(exc: IDATSyncError) -> UiMessage:
     return _format_error(exc)[1]
 
 
+def format_unexpected_error(exc: BaseException) -> str:
+    """Return a concise ``Type: message`` summary for an unexpected exception."""
+    leaf: BaseException = exc
+    while nested := getattr(leaf, "exceptions", ()):
+        leaf = nested[0]
+    return f"{type(leaf).__name__}: {leaf}" if str(leaf) else type(leaf).__name__
+
+
 __all__ = [
     "MessageCode",
     "UiMessage",
@@ -91,5 +99,6 @@ __all__ = [
     "format_ui_error",
     "format_ui_error_message",
     "format_ui_error_pair",
+    "format_unexpected_error",
     "ui_message",
 ]

@@ -1270,6 +1270,71 @@ class TestSyncFrame(unittest.TestCase):
 
             asyncio.run(exercise())
 
+    def test_sync_frame_surfaces_unexpected_exceptions(self):
+        """Unexpected non-IDATSyncError exceptions log and surface on SyncFrame."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            creds_file = Path(tmpdir) / "session.json"
+            creds: Credentials = {"token": "tok", "sharepoint_storage_state": None}
+            config = SyncConfig(session_file=creds_file, request_delay=0.0)
+
+            async def exercise() -> None:
+                master = _SyncStubMaster()
+                frame = SyncFrame(
+                    master,  # type: ignore[arg-type]
+                    creds,
+                    config,
+                    folder_path=tmpdir,
+                )
+                partial_sync = MagicMock(spec=IDATSync)
+                partial_sync.aclose = AsyncMock()
+                partial_sync.list_courses = AsyncMock(
+                    side_effect=ModuleNotFoundError(
+                        "No module named 'office365.onedrive'"
+                    )
+                )
+
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        new=AsyncMock(return_value=partial_sync),
+                    ),
+                    self.assertLogs(
+                        "idat_sync.ui.sync_frame", level="ERROR"
+                    ) as load_cm,
+                ):
+                    await frame.load_idat_sync(creds)
+
+                assert len(load_cm.output) == 1
+                assert "office365.onedrive" in load_cm.output[0]
+                partial_sync.aclose.assert_awaited_once_with()
+                assert frame.idat_sync is None
+                assert frame.courses_loaded is False
+                assert frame.is_syncing is False
+                assert "ModuleNotFoundError" in frame.error
+                assert "office365.onedrive" in frame.error
+
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        new=AsyncMock(
+                            side_effect=ExceptionGroup(
+                                "unhandled", [RuntimeError("sync boom")]
+                            )
+                        ),
+                    ),
+                    self.assertLogs(
+                        "idat_sync.ui.sync_frame", level="ERROR"
+                    ) as sync_cm,
+                ):
+                    await frame.do_sync()
+
+                assert len(sync_cm.output) == 1
+                assert "sync boom" in sync_cm.output[0]
+                assert frame.is_syncing is False
+                assert "RuntimeError: sync boom" in frame.error
+
+            asyncio.run(exercise())
+
     def test_ui_app_main_configures_logging_without_stdio_hijack(self):
         """Verify main.main configures logging without replacing stdio."""
         orig_stdout = sys.stdout

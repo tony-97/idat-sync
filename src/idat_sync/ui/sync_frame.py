@@ -29,7 +29,7 @@ from idat_sync.config import is_android
 from idat_sync.domain.course import Course, get_course_term, get_in_progress_course_ids
 from idat_sync.ui.base import AppFrame
 from idat_sync.ui.course_tree import CourseTree, RowStatus
-from idat_sync.ui.error_format import format_ui_error_pair
+from idat_sync.ui.error_format import format_ui_error_pair, format_unexpected_error
 from idat_sync.ui.messages import UiText, ui_message
 
 if TYPE_CHECKING:
@@ -241,7 +241,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             if created:
                 await self.aclose()
             raise
-        except asyncio.CancelledError:
+        except BaseException:
             if created:
                 await self.aclose()
             raise
@@ -274,6 +274,14 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self._set_status(f"Sync error: {err.text}", "sync_error", cause=err.msg)
         self._notify()
 
+    def _set_unexpected_error(self, exc: Exception) -> None:
+        text = format_unexpected_error(exc)
+        self.auth_expired = False
+        self._set_error(UiText(text))
+        self.status = f"Sync error: {text}"
+        self.status_msg = None
+        self._notify()
+
     async def load_idat_sync(self, credentials: Credentials) -> None:
         """Initialize the sync service and load the user's course list."""
         self.credentials = credentials
@@ -286,6 +294,11 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 await self.aclose()
                 self.courses_loaded = False
                 self._set_error_status(exc)
+            except Exception as exc:
+                _logger.exception("Unexpected course load error")
+                await self.aclose()
+                self.courses_loaded = False
+                self._set_unexpected_error(exc)
 
     async def retry_load(self) -> None:
         """Retry startup initialization after a load error."""
@@ -470,6 +483,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 self._notify()
             except IDATSyncError as exc:
                 self._set_error_status(exc)
+            except Exception as exc:
+                _logger.exception("Unexpected sync error")
+                self._set_unexpected_error(exc)
             finally:
                 self._sync_task = None
                 self._cancel_requested = False
