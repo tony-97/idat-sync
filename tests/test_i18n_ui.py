@@ -14,6 +14,8 @@ from idat_sync.application.auth_service import AuthService
 from idat_sync.application.events import (
     CourseDiscoveryCompleted,
     CourseFileDiscovered,
+    CourseRefreshCompleted,
+    CourseRefreshStarted,
     CourseSyncCompleted,
     CourseSyncStarted,
     TaskDownloadCompleted,
@@ -1366,6 +1368,118 @@ class TestSyncFrameMessages(unittest.TestCase):
                     assert frame.auth_expired is True
                     assert frame.error_msg is not None
                     assert frame.error_msg["code"] == "credentials_expired"
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_sync_frame_restores_fetching_status_after_downloads_drain_during_discovery(
+        self,
+    ):
+        """Restore fetching_course status if downloads finish before discovery ends."""
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Interfaces 3")
+                cdir = Path(tmp) / "Interfaces 3"
+                p1 = cdir / "S1" / "t09.pdf"
+                after_dl_status: dict[str, Any] = {}
+
+                async def fake_sync_courses(_root, courses):
+                    c = courses[0]
+                    yield CourseSyncStarted(c, cdir)
+                    yield CourseFileDiscovered(c, p1, ContentSyncState.NEW)
+                    yield TaskDownloadStarted(p1)
+                    yield TaskDownloadCompleted(p1)
+                    # Discovery still in flight after all known files finished
+                    after_dl_status["status"] = frame.status
+                    after_dl_status["status_msg"] = frame.status_msg
+                    yield CourseDiscoveryCompleted(c, 0, 1)
+                    yield CourseSyncCompleted(c)
+
+                mock_sync = MagicMock()
+                mock_sync.sync_courses = fake_sync_courses
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                frame.idat_sync = mock_sync
+                frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
+                    await frame.sync_course(1)
+
+                assert (
+                    after_dl_status["status"] == "Fetching contents for Interfaces 3..."
+                )
+                assert after_dl_status["status_msg"] == {
+                    "code": "fetching_course",
+                    "params": {"course": "Interfaces 3"},
+                }
+                assert frame.status_msg == {"code": "sync_done"}
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_sync_frame_refresh_course_emits_and_clears_fetching_status(self):
+        """refresh_course sets fetching_course status and clears it when done."""
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra")
+                c2 = Course(id=2, name="Calculo")
+                c1_started = asyncio.Event()
+                c1_release = asyncio.Event()
+
+                async def fake_fetch(root: Path, course: Course):
+                    yield CourseRefreshStarted(course, Path(root) / course.name)
+                    if course.id == 1:
+                        c1_started.set()
+                        await c1_release.wait()
+                    yield CourseRefreshCompleted(course)
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[c1, c2])
+                mock_sync.scan_local_courses = AsyncMock(return_value={1: [], 2: []})
+                mock_sync.fetch_course_contents = fake_fetch
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        AsyncMock(return_value=mock_sync),
+                    ),
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                ):
+                    await frame.load_idat_sync(MagicMock())
+                    t1 = asyncio.create_task(frame.refresh_course(1))
+                    await asyncio.wait_for(c1_started.wait(), timeout=2.0)
+                    assert frame.status == "Fetching contents for Algebra..."
+                    assert frame.status_msg == {
+                        "code": "fetching_course",
+                        "params": {"course": "Algebra"},
+                    }
+
+                    # Course 2 finishes while course 1 is still refreshing
+                    await frame.refresh_course(2)
+                    assert frame.status == "Fetching contents for Algebra..."
+                    assert frame.status_msg == {
+                        "code": "fetching_course",
+                        "params": {"course": "Algebra"},
+                    }
+
+                    c1_release.set()
+                    await t1
+                    assert frame.status == ""
+                    assert frame.status_msg is None
                 await frame.aclose()
 
         asyncio.run(exercise())

@@ -376,6 +376,21 @@ class CourseTree:
         node.status = RowStatus.SYNCING
         node.progress_text = str(node.progress)
 
+    def discovering_course_name(self) -> str | None:
+        """Return the name of a course currently discovering remote contents."""
+        for node in self._nodes.values():
+            if node.discovering:
+                return node.name
+        return None
+
+    def has_active_sync_downloads(self) -> bool:
+        """Return True when any file in the active sync scope is downloading."""
+        return any(
+            course_id in self._activity_course_ids
+            and file_node.status is RowStatus.DOWNLOADING
+            for course_id, file_node in self._file_to_course.values()
+        )
+
     def set_file_progress(
         self, path: Path, downloaded: int, total: int | None
     ) -> dict[str, Any] | None:

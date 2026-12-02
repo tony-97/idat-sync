@@ -155,7 +155,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 self.idat_sync, "clear_cached_tasks"
             ):
                 self.idat_sync.clear_cached_tasks()
-            if self.courses_loaded and path.strip():
+            if self.courses_loaded and self.idat_sync is not None and path.strip():
                 self._schedule_local_scan(self._scan_generation)
         self._notify()
 
@@ -296,7 +296,24 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             await task
         finally:
             self._refresh_tasks.pop(course_id, None)
+            self._sync_refresh_status()
             self._notify()
+
+    def _sync_refresh_status(self) -> None:
+        if self.is_syncing or self.error:
+            return
+        if self._refresh_tasks:
+            first_id = next(iter(self._refresh_tasks))
+            course = next((c for c in self.courses if c.id == first_id), None)
+            if course is not None:
+                self._set_status(
+                    f"Fetching contents for {course.name}...",
+                    "fetching_course",
+                    params={"course": course.name},
+                )
+        elif self.status_msg and self.status_msg.get("code") == "fetching_course":
+            self.status = ""
+            self.status_msg = None
 
     async def _run_refresh_course(self, course: Course) -> None:
         try:
@@ -307,6 +324,13 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 match event:
                     case CourseRefreshStarted(course_dir=course_dir):
                         self.course_tree.start_refresh(course.id, course_dir)
+                        if not self.is_syncing:
+                            self._set_error(UiText())
+                            self._set_status(
+                                f"Fetching contents for {course.name}...",
+                                "fetching_course",
+                                params={"course": course.name},
+                            )
                     case CourseFileDiscovered(path=path, state=state):
                         self.course_tree.add_refreshed_file(course.id, path, state)
                     case CourseRefreshCompleted(error=None):
@@ -551,8 +575,21 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         if payload is not None and self.app is not None:
             self.app.push_progress(payload)
 
+    def _restore_fetching_status(self) -> None:
+        if (
+            self.is_syncing
+            and not self.course_tree.has_active_sync_downloads()
+            and (name := self.course_tree.discovering_course_name())
+        ):
+            self._set_status(
+                f"Fetching contents for {name}...",
+                "fetching_course",
+                params={"course": name},
+            )
+
     def _on_download_completed(self, path: Path) -> None:
         self.course_tree.set_file_status(path, RowStatus.COMPLETED)
+        self._restore_fetching_status()
         self._notify()
 
     def _on_download_failed(self, path: Path, error: IDATSyncError) -> None:
@@ -561,6 +598,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             RowStatus.FAILED,
             error=format_ui_error_pair(error),
         )
+        self._restore_fetching_status()
         self._notify()
 
     def _on_course_completed(self, course: Course, error: IDATSyncError | None) -> None:

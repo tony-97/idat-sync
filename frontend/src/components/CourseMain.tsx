@@ -389,11 +389,13 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 when={visibleCount() > 0}
                 fallback={
                   <div class="py-10 px-4 text-center text-muted">
-                    {allFiles().length === 0
-                      ? t("course.emptyNoFiles")
-                      : props.filter() === "sync"
-                        ? t("course.emptyDownloading")
-                        : t("course.emptyFilter")}
+                    {appState.refreshing_course_ids.includes(course().id)
+                      ? tRowStatus("Fetching contents...")
+                      : allFiles().length === 0
+                        ? t("course.emptyNoFiles")
+                        : props.filter() === "sync"
+                          ? t("course.emptyDownloading")
+                          : t("course.emptyFilter")}
                   </div>
                 }
               >

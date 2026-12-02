@@ -44,6 +44,14 @@ const ActivityCard: Component<{
 
 export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
   const act = () => appState.activity;
+  // shortcut: checks RowStatus string literals (same pattern as SyncBar/Sidebar/CourseMain), replace with shared enum or is_discovering flag when refactoring RowStatus
+  const isDiscovering = () =>
+    appState.is_syncing &&
+    appState.courses.some(
+      (c) =>
+        appState.bulk_sync_course_ids.includes(c.id) &&
+        (c.status === "Fetching contents..." || c.status === "Fetching & Syncing"),
+    );
 
   const totalSpeed = () => {
     let sum = 0;
@@ -100,18 +108,24 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
             }
           >
             <div class="flex items-baseline gap-2 mt-2.5 mb-1.5">
-              <b class="text-[26px] font-[650] tabular-nums">{act().percent}%</b>
+              <b class="text-[26px] font-[650] tabular-nums">
+                {isDiscovering()
+                  ? `${act().completed}/${act().total_pending}+`
+                  : `${act().percent}%`}
+              </b>
               <small class="text-xs text-muted">
-                {tCount("activity.progressFiles", act().total_pending, {
-                  completed: act().completed,
-                  total: act().total_pending,
-                })}
+                {isDiscovering()
+                  ? t("activity.scanning")
+                  : tCount("activity.progressFiles", act().total_pending, {
+                      completed: act().completed,
+                      total: act().total_pending,
+                    })}
                 {appState.is_syncing && totalSpeed() > 0
                   ? ` · ${formatSpeed(totalSpeed())}`
                   : ""}
               </small>
             </div>
-            <ProgressBar percent={act().percent} />
+            <ProgressBar percent={act().percent} indeterminate={isDiscovering()} />
           </Show>
         </div>
 

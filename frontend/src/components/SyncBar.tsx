@@ -1,7 +1,7 @@
 import { Show, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import { t, tCount, tMessage } from "../i18n";
-import { Icon } from "./Icons";
+import { Icon, Spinner } from "./Icons";
 import { Button } from "./ui/Button";
 import { ProgressBar } from "./ui/ProgressBar";
 
@@ -14,6 +14,15 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
   const selectedCount = () => appState.courses.filter((c) => c.checked).length;
   const statusText = () => tMessage(appState.status_msg, appState.status);
   const errorText = () => tMessage(appState.error_msg, appState.error);
+  // shortcut: checks RowStatus string literals (same pattern as ActivityPanel/Sidebar/CourseMain), replace with shared enum or is_discovering flag when refactoring RowStatus
+  const isDiscovering = () =>
+    appState.is_syncing &&
+    appState.courses.some(
+      (c) =>
+        appState.bulk_sync_course_ids.includes(c.id) &&
+        (c.status === "Fetching contents..." || c.status === "Fetching & Syncing"),
+    );
+  const isRefreshing = () => appState.refreshing_course_ids.length > 0;
   const activeNames = () =>
     act()
       .downloading.map((f) => f.name)
@@ -39,18 +48,22 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
               <>
                 <div class="flex-1 min-w-0 flex flex-col gap-1">
                   <b class="font-[650] flex gap-1.5 items-center">
+                    <Show when={isRefreshing()}>
+                      <Spinner class="w-[13px] h-[13px] flex-none text-accent" />
+                    </Show>
                     <Show
                       when={
-                        appState.status_msg
+                        !isRefreshing() &&
+                        (appState.status_msg
                           ? appState.status_msg.code === "sync_done"
-                          : appState.status === "Sync done."
+                          : appState.status === "Sync done.")
                       }
                     >
                       <span class="text-ok grid">
                         <Icon name="check" size={15} />
                       </span>
                     </Show>
-                    {statusText() || t("sync.ready")}
+                    <span class="truncate">{statusText() || t("sync.ready")}</span>
                   </b>
                   <span class="text-xs text-muted">
                     {selectedCount() > 0
@@ -137,15 +150,17 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                 : statusText() || t("sync.syncing")}
             </b>
             <span class="flex-none whitespace-nowrap text-xs text-muted">
-              {t("sync.queuedPercent", {
-                queued: act().queued.length,
-                percent: act().percent,
-              })}
+              {isDiscovering()
+                ? t("activity.scanning")
+                : t("sync.queuedPercent", {
+                    queued: act().queued.length,
+                    percent: act().percent,
+                  })}
             </span>
           </div>
           <ProgressBar
             percent={act().percent}
-            indeterminate={act().total_pending === 0}
+            indeterminate={act().total_pending === 0 || isDiscovering()}
           />
           <div class="text-xs text-muted truncate">
             {activeNames() || statusText() || "…"}
