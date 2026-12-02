@@ -137,6 +137,7 @@ jobs:
           "${ICON_ARGS[@]}" \
           --collect-all yt_dlp \
           --copy-metadata yt-dlp \
+          --hidden-import webview \
           --hidden-import yt_dlp.extractor \
           --hidden-import yt_dlp.postprocessor \
           --add-data "src/idat_sync/ui/index.html${SEP}idat_sync/ui" \
