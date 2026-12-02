@@ -194,6 +194,16 @@ class _JsApi:
         if frame := self._sync_frame():
             self._schedule(frame.sync_course(int(course_id)))
 
+    def refresh_course(self, course_id: int | str) -> None:
+        """Start fetch-only refresh for a single course on SyncFrame."""
+        if frame := self._sync_frame():
+            self._schedule(frame.refresh_course(int(course_id)))
+
+    def download_item(self, file_id: str) -> None:
+        """Start downloading a single file on SyncFrame."""
+        if frame := self._sync_frame():
+            self._schedule(frame.download_item(str(file_id)))
+
     def cancel_sync(self) -> None:
         """Cancel the active synchronization task on SyncFrame."""
         if frame := self._sync_frame():

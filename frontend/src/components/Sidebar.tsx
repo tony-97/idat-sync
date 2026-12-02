@@ -119,7 +119,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             </b>
           </div>
           <Button
-            disabled={appState.is_syncing}
+            disabled={appState.has_active_tasks}
             onClick={() => callApi("browse_folder")}
           >
             {t("sidebar.changeFolder")}
@@ -149,7 +149,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           <Button
             size="icon"
             title={t("sidebar.logout")}
-            disabled={appState.is_syncing}
+            disabled={appState.has_active_tasks}
             onClick={() => callApi("logout")}
           >
             <Icon name="logout" />

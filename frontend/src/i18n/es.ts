@@ -64,6 +64,8 @@ export const es = {
     "course.noCourses": "No se encontraron cursos.",
     "course.loadingCourses": "Cargando cursos matriculados…",
     "course.syncCourse": "Sincronizar curso",
+    "course.refreshCourse": "Actualizar",
+    "course.downloadItem": "Descargar",
     "course.statUpToDate": "{count} al día",
     "course.statOutdated_one": "{count} desactualizado",
     "course.statOutdated_other": "{count} desactualizados",

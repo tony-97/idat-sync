@@ -34,6 +34,11 @@ const INITIAL_STATE: AppState = {
   courses_loaded: false,
   is_syncing: false,
   can_sync: false,
+  has_active_tasks: false,
+  scanning_local: false,
+  refreshing_course_ids: [],
+  bulk_sync_course_ids: [],
+  can_download: false,
   courses: [],
   activity: EMPTY_ACTIVITY,
 };
@@ -61,6 +66,15 @@ function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
     courses_loaded: Boolean(raw.courses_loaded),
     is_syncing: Boolean(raw.is_syncing),
     can_sync: Boolean(raw.can_sync),
+    has_active_tasks: Boolean(raw.has_active_tasks),
+    scanning_local: Boolean(raw.scanning_local),
+    refreshing_course_ids: Array.isArray(raw.refreshing_course_ids)
+      ? raw.refreshing_course_ids
+      : [],
+    bulk_sync_course_ids: Array.isArray(raw.bulk_sync_course_ids)
+      ? raw.bulk_sync_course_ids
+      : [],
+    can_download: Boolean(raw.can_download),
     courses: raw.courses ?? [],
     activity: raw.activity ?? EMPTY_ACTIVITY,
   };
@@ -69,7 +83,7 @@ function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
 function applyPythonState(raw: Partial<AppState>): void {
   const next = normalizeState(raw);
   setAppState(reconcile(next, { key: "id" }));
-  if (!next.is_syncing) {
+  if (!next.has_active_tasks) {
     setProgressById(reconcile({}));
   }
 }

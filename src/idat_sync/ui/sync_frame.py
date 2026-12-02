@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -10,6 +11,8 @@ from typing import TYPE_CHECKING, Any
 from idat_sync.application.events import (
     CourseDiscoveryCompleted,
     CourseFileDiscovered,
+    CourseRefreshCompleted,
+    CourseRefreshStarted,
     CourseSyncCompleted,
     CourseSyncStarted,
     SyncEvent,
@@ -70,6 +73,12 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         self.auth_expired = False
         self.is_syncing = False
         self._checking_sync_folder = False
+        self._scanning_local = False
+        self._scan_generation = 0
+        self._scan_task: asyncio.Task[Any] | None = None
+        self._refresh_tasks: dict[int, asyncio.Task[Any]] = {}
+        self._download_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._bulk_sync_course_ids: set[int] = set()
         self._cancel_requested = False
         self._sync_task: asyncio.Task[Any] | None = None
         self.course_tree = CourseTree()
@@ -94,15 +103,33 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         self.error_msg = error.msg
 
     @property
+    def has_active_tasks(self) -> bool:
+        """Return True when any sync, scan, refresh, or item download is active."""
+        return bool(
+            self.is_syncing
+            or self._checking_sync_folder
+            or self._scanning_local
+            or self._refresh_tasks
+            or self._download_tasks
+        )
+
+    @property
     def can_sync(self) -> bool:
         """Return True when idle and a target folder has been selected."""
-        return not self.is_syncing and bool(self.folder_path.strip())
+        return not self.has_active_tasks and bool(self.folder_path.strip())
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize sync view state for the WebView frontend."""
         return {
             "view": "sync",
             "folder_path": self.folder_path,
+            "has_active_tasks": self.has_active_tasks,
+            "scanning_local": self._scanning_local,
+            "refreshing_course_ids": sorted(self._refresh_tasks),
+            "bulk_sync_course_ids": sorted(self._bulk_sync_course_ids),
+            "can_download": (
+                not self._scanning_local and bool(self.folder_path.strip())
+            ),
             "status": self.status,
             "status_msg": self.status_msg,
             "error": self.error,
@@ -117,13 +144,37 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     def set_folder_path(self, path: str) -> None:
         """Set and persist the target local sync directory path."""
+        changed = path != self.folder_path
         self.folder_path = path
         if self.app is not None:
             self.app.set_sync_folder(path)
+        if changed:
+            self._scan_generation += 1
+            self.course_tree.reset_local_files()
+            if self.idat_sync is not None and hasattr(
+                self.idat_sync, "clear_cached_tasks"
+            ):
+                self.idat_sync.clear_cached_tasks()
+            if self.courses_loaded and path.strip():
+                self._schedule_local_scan(self._scan_generation)
         self._notify()
+
+    def _schedule_local_scan(self, generation: int) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            loop = getattr(self.app, "loop", None)
+            if isinstance(loop, asyncio.AbstractEventLoop) and loop.is_running():
+                asyncio.run_coroutine_threadsafe(
+                    self._scan_local_courses(generation), loop
+                )
+        else:
+            self._scan_task = asyncio.create_task(self._scan_local_courses(generation))
 
     def browse_folder(self) -> str:
         """Choose a sync directory via the host application's folder picker."""
+        if self.has_active_tasks:
+            return self.folder_path
         if chosen := self.app.pick_folder():
             self.set_folder_path(chosen)
             return chosen
@@ -199,6 +250,132 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self.selected_course_ids |= term_ids
         self._refresh_selection()
 
+    def _tracked_tasks(self) -> list[asyncio.Task[Any]]:
+        return [
+            task
+            for task in (
+                self._sync_task,
+                self._scan_task,
+                *self._refresh_tasks.values(),
+                *self._download_tasks.values(),
+            )
+            if task is not None and not task.done()
+        ]
+
+    def _abort_on_auth_expired(self, exc: CredentialsExpiredError) -> None:
+        current = asyncio.current_task()
+        for task in self._tracked_tasks():
+            if task is not current:
+                task.cancel()
+        self._set_error_status(exc)
+
+    async def refresh_course(self, course_id: int) -> None:
+        """Fetch remote contents for a single course without downloading files."""
+        if (
+            not self.courses_loaded
+            or self._scanning_local
+            or course_id in self._refresh_tasks
+            or course_id in self._bulk_sync_course_ids
+            or not self.folder_path.strip()
+        ):
+            return
+        course = next((c for c in self.courses if c.id == course_id), None)
+        if course is None:
+            return
+        if not await self._check_desktop_sync_folder(self.folder_path):
+            return
+        if (
+            course_id in self._refresh_tasks
+            or course_id in self._bulk_sync_course_ids
+        ):
+            return
+        task = asyncio.create_task(self._run_refresh_course(course))
+        self._refresh_tasks[course_id] = task
+        self._notify()
+        try:
+            await task
+        finally:
+            self._refresh_tasks.pop(course_id, None)
+            self._notify()
+
+    async def _run_refresh_course(self, course: Course) -> None:
+        try:
+            idat_sync = await self._ensure_sync_service()
+            async for event in idat_sync.fetch_course_contents(
+                Path(self.folder_path), course
+            ):
+                match event:
+                    case CourseRefreshStarted(course_dir=course_dir):
+                        self.course_tree.start_refresh(course.id, course_dir)
+                    case CourseFileDiscovered(path=path, state=state):
+                        self.course_tree.add_refreshed_file(course.id, path, state)
+                    case CourseRefreshCompleted(error=None):
+                        self.course_tree.finish_refresh(course.id)
+                    case CourseRefreshCompleted(error=err):
+                        err_text = format_ui_error_pair(err)
+                        self.course_tree.finish_refresh(course.id, error=err_text)
+                        self._set_error(self._with_log_hint(err_text))
+                self._notify()
+        except CredentialsExpiredError as exc:
+            self.course_tree.finish_refresh(
+                course.id, error=format_ui_error_pair(exc)
+            )
+            self._abort_on_auth_expired(exc)
+        except IDATSyncError as exc:
+            err_text = format_ui_error_pair(exc)
+            self.course_tree.finish_refresh(course.id, error=err_text)
+            self._set_error(self._with_log_hint(err_text))
+            self._notify()
+
+    async def download_item(self, file_id: str) -> None:
+        """Download a single cached item concurrently."""
+        if (
+            self._scanning_local
+            or file_id in self._download_tasks
+            or not self.folder_path.strip()
+        ):
+            return
+        resolved = self.course_tree.resolve_downloadable_file(file_id)
+        if resolved is None:
+            return
+        course_id, path = resolved
+        if (
+            course_id in self._bulk_sync_course_ids
+            or course_id in self._refresh_tasks
+        ):
+            return
+        if self.idat_sync is None or not self.idat_sync.has_cached_task(path):
+            return
+        task = asyncio.create_task(self._run_download_item(path))
+        self._download_tasks[file_id] = task
+        self._notify()
+        try:
+            await task
+        finally:
+            self._download_tasks.pop(file_id, None)
+            self._notify()
+
+    async def _run_download_item(self, path: Path) -> None:
+        if self.idat_sync is None:
+            return
+        try:
+            async for event in self.idat_sync.download_item(path):
+                match event:
+                    case TaskDownloadStarted(path=p):
+                        self.course_tree.set_file_status(p, RowStatus.DOWNLOADING)
+                        self._notify()
+                    case TaskDownloadProgress():
+                        self._on_download_progress(event)
+                    case TaskDownloadCompleted(path=p):
+                        self._on_download_completed(p)
+                    case TaskDownloadFailed(path=p, error=err):
+                        self._on_download_failed(p, err)
+        except CredentialsExpiredError as exc:
+            self.course_tree.set_file_status(
+                path, RowStatus.FAILED, error=format_ui_error_pair(exc)
+            )
+            self._abort_on_auth_expired(exc)
+
     def cancel_sync(self) -> None:
         """Cancel the active sync task without closing ``self.idat_sync``."""
         task = self._sync_task
@@ -208,6 +385,13 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     async def aclose(self) -> None:
         """Cancel active tasks and close the underlying IDATSync service."""
+        current = asyncio.current_task()
+        tasks = [t for t in self._tracked_tasks() if t is not current]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         await super().aclose()
         service, self.idat_sync = self.idat_sync, None
         if service is not None:
@@ -215,7 +399,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     async def do_logout(self) -> None:
         """Close sync resources and return to LoginFrame."""
-        if self.is_syncing:
+        if self.has_active_tasks:
             return
         try:
             await self.aclose()
@@ -230,7 +414,35 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         if not self.courses_loaded:
             courses = await self.idat_sync.list_courses()
             self._populate_courses(courses)
+            await self._scan_local_courses(self._scan_generation)
         return self.idat_sync
+
+    async def _scan_local_courses(self, generation: int) -> None:
+        if (
+            not self.folder_path.strip()
+            or self.idat_sync is None
+            or not self.courses_loaded
+            or not hasattr(self.idat_sync, "scan_local_courses")
+        ):
+            return
+        self._scanning_local = True
+        self._notify()
+        try:
+            root = Path(self.folder_path)
+            files_by_course = await self.idat_sync.scan_local_courses(
+                root, self.courses
+            )
+            if generation != self._scan_generation or not isinstance(
+                files_by_course, dict
+            ):
+                return
+            self.course_tree.load_local_files(root, files_by_course)
+        except IDATSyncError:
+            pass
+        finally:
+            if generation == self._scan_generation:
+                self._scanning_local = False
+                self._notify()
 
     async def _ensure_sync_service(self) -> IDATSync:
         created = self.idat_sync is None
@@ -385,6 +597,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         return list(self.courses)
 
     def _prepare_sync_run(self, targets: Sequence[Course]) -> None:
+        self._bulk_sync_course_ids = {c.id for c in targets}
         self._set_error(UiText())
         self.auth_expired = False
         self._set_status("Starting sync...", "starting_sync")
@@ -456,9 +669,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
 
     async def _execute_sync(self, target_ids: set[int] | None) -> None:
         path = self.folder_path.strip()
-        if not path or self.is_syncing or self._checking_sync_folder:
+        if not path or self.has_active_tasks:
             return
-        if not await self._check_desktop_sync_folder(path) or self.is_syncing:
+        if not await self._check_desktop_sync_folder(path) or self.has_active_tasks:
             return
         targets: list[Course] | None = None
         if self.courses_loaded:
@@ -488,6 +701,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                 self._set_unexpected_error(exc)
             finally:
                 self._sync_task = None
+                self._bulk_sync_course_ids.clear()
                 self._cancel_requested = False
 
     async def do_sync(self) -> None:

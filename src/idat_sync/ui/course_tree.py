@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from idat_sync.domain.course import course_term_sort_key, get_course_term
+from idat_sync.domain.path_utils import safe_filename
 from idat_sync.domain.sync import ContentSyncState
 from idat_sync.ui.messages import UiText
 
@@ -19,6 +20,13 @@ if TYPE_CHECKING:
 
 _SPEED_ALPHA = 0.35
 _FULL_PERCENT = 100
+
+
+def _rel_posix(path: Path, course_dir: Path) -> str:
+    """Return ``path`` relative to ``course_dir`` (or as-is) in POSIX form."""
+    return (
+        path.relative_to(course_dir) if path.is_relative_to(course_dir) else path
+    ).as_posix()
 
 
 class RowStatus(StrEnum):
@@ -110,7 +118,7 @@ class _FileProgress:
 
 
 @dataclass
-class _FileNode:
+class _FileNode:  # pylint: disable=too-many-instance-attributes
     """Leaf file row in the course tree."""
 
     id: str
@@ -118,6 +126,7 @@ class _FileNode:
     rel_path: str
     status: RowStatus
     discovered_status: RowStatus
+    on_disk: bool = False
     error: UiText = field(default_factory=UiText)
     dl: _FileProgress = field(default_factory=_FileProgress)
 
@@ -258,6 +267,8 @@ class CourseTree:
         self._nodes: dict[int, _CourseNode] = {}
         self._file_to_course: dict[Path, tuple[int, _FileNode]] = {}
         self._activity_course_ids: set[int] = set()
+        self._activity_file_paths: set[Path] = set()
+        self._refresh_seen: dict[int, set[Path]] = {}
 
     @staticmethod
     def _format_progress(node: _CourseNode) -> tuple[RowStatus, str]:
@@ -286,6 +297,7 @@ class CourseTree:
         self._nodes.clear()
         self._file_to_course.clear()
         self._activity_course_ids.clear()
+        self._activity_file_paths.clear()
         for course in ordered:
             self._nodes[course.id] = _CourseNode(
                 course_id=course.id,
@@ -304,6 +316,7 @@ class CourseTree:
     def reset_for_sync(self, course_ids: Sequence[int]) -> None:
         """Clear children, scope activity to ``course_ids``, and mark Queued at 0%."""
         self._activity_course_ids = set(course_ids)
+        self._activity_file_paths.clear()
         for course_id in course_ids:
             if (node := self._nodes.get(course_id)) is None:
                 continue
@@ -336,7 +349,13 @@ class CourseTree:
         if node.progress is None:
             node.progress = Progress()
         row_status = _STATE_TO_ROW[state]
-        file_node = self._insert_file(node, course_dir, path, row_status)
+        file_node = self._insert_file(
+            node,
+            course_dir,
+            path,
+            row_status,
+            on_disk=(state is ContentSyncState.SYNCED),
+        )
         if state is ContentSyncState.SYNCED:
             file_node.dl.percent = 100
             node.progress.done += 1
@@ -389,15 +408,24 @@ class CourseTree:
         file_node.status = status
         file_node.error = error if isinstance(error, UiText) else UiText(error)
         if status is RowStatus.DOWNLOADING:
+            self._activity_file_paths.add(path)
             file_node.dl.reset(percent=0)
         elif status is RowStatus.COMPLETED:
+            file_node.on_disk = True
             file_node.dl.percent = 100
             file_node.dl.speed_bps = None
-            if (
-                node := self._nodes.get(course_id)
-            ) is not None and node.progress is not None:
-                node.progress.done += 1
-                node.status, node.progress_text = self._format_progress(node)
+            if (node := self._nodes.get(course_id)) is not None:
+                if (
+                    node.progress is not None
+                    and node.status is not RowStatus.IDLE
+                ):
+                    node.progress.done += 1
+                    node.status, node.progress_text = self._format_progress(node)
+                elif node.status not in _ACTIVE_COURSE_STATUSES:
+                    files = node.iter_files()
+                    if files and all(f.is_done for f in files):
+                        node.status = RowStatus.COMPLETED
+                        node.progress_text = "100%"
         elif status is RowStatus.FAILED:
             file_node.dl.speed_bps = None
 
@@ -416,7 +444,9 @@ class CourseTree:
 
     def cancel_sync(self) -> None:
         """Revert in-flight/queued rows to discovered state, preserving completed."""
-        for node in self._nodes.values():
+        for course_id, node in self._nodes.items():
+            if course_id not in self._activity_course_ids:
+                continue
             if node.status in _ACTIVE_COURSE_STATUSES:
                 node.discovering = False
                 node.status = RowStatus.IDLE
@@ -444,9 +474,16 @@ class CourseTree:
         }
         skipped = 0
         for course_id, node in self._nodes.items():
-            if course_id not in self._activity_course_ids:
+            in_course_sync = course_id in self._activity_course_ids
+            if not in_course_sync and not node.file_paths & self._activity_file_paths:
                 continue
             for f in node.iter_files():
+                if (
+                    not in_course_sync
+                    and node.course_dir is not None
+                    and (node.course_dir / f.rel_path) not in self._activity_file_paths
+                ):
+                    continue
                 if f.status is RowStatus.SYNCED:
                     skipped += 1
                     continue
@@ -496,6 +533,20 @@ class CourseTree:
             **buckets,
         }
 
+    def resolve_downloadable_file(self, file_id: str) -> tuple[int, Path] | None:
+        """Resolve ``file_id`` to ``(course_id, Path)`` if New, Outdated, or Failed."""
+        for node in self._nodes.values():
+            if node.course_dir is None:
+                continue
+            for file_node in node.iter_files():
+                if file_node.id == file_id and file_node.status in {
+                    RowStatus.NEW,
+                    RowStatus.OUTDATED,
+                    RowStatus.FAILED,
+                }:
+                    return (node.course_id, node.course_dir / file_node.rel_path)
+        return None
+
     def resolve_openable_file(self, file_id: str) -> Path | None:
         """Resolve ``file_id`` to a Path if done and contained in ``course_dir``."""
         for node in self._nodes.values():
@@ -515,6 +566,141 @@ class CourseTree:
         """Serialize all course rows and their nested folder/file trees."""
         return [node.to_dict() for node in self._nodes.values()]
 
+    def load_local_files(
+        self, root_folder: Path, files_by_course: dict[int, list[Path]]
+    ) -> None:
+        """Populate existing on-disk files as Synced without altering course status."""
+        root = Path(root_folder)
+        for course_id, paths in files_by_course.items():
+            node = self._nodes.get(course_id)
+            if node is None:
+                continue
+            self._clear_course_children(node)
+            course_dir = root / safe_filename(node.name)
+            node.course_dir = course_dir
+            for path in paths:
+                file_node = self._insert_file(
+                    node, course_dir, path, RowStatus.SYNCED, on_disk=True
+                )
+                file_node.dl.percent = 100
+                node.file_paths.add(path)
+                self._file_to_course[path] = (course_id, file_node)
+
+    def reset_local_files(self) -> None:
+        """Clear all scanned/discovered files and reset courses to Idle."""
+        for node in self._nodes.values():
+            self._clear_course_children(node)
+            node.course_dir = None
+            node.discovering = False
+            node.status = RowStatus.IDLE
+            node.progress = None
+            node.progress_text = "0%"
+            node.open = False
+        self._activity_course_ids.clear()
+        self._activity_file_paths.clear()
+        self._refresh_seen.clear()
+
+    def start_refresh(self, course_id: int, course_dir: Path) -> None:
+        """Mark a course as Fetching for a fetch-only refresh."""
+        node = self._nodes.get(course_id)
+        if node is None:
+            return
+        node.course_dir = course_dir
+        node.status = RowStatus.FETCHING
+        node.progress_text = "..."
+        self._refresh_seen[course_id] = set()
+
+    def add_refreshed_file(
+        self, course_id: int, path: Path, state: ContentSyncState
+    ) -> None:
+        """Merge a remotely discovered file into the course tree during refresh."""
+        node = self._nodes.get(course_id)
+        if node is None or node.course_dir is None:
+            return
+        self._refresh_seen.setdefault(course_id, set()).add(path)
+        row_status = _STATE_TO_ROW[state]
+        rel_posix = _rel_posix(path, node.course_dir)
+        for existing in node.iter_files():
+            if existing.rel_path == rel_posix:
+                existing.status = row_status
+                existing.discovered_status = row_status
+                existing.error = UiText()
+                if state is ContentSyncState.SYNCED:
+                    existing.on_disk = True
+                    existing.dl.percent = 100
+                node.file_paths.add(path)
+                self._file_to_course[path] = (course_id, existing)
+                return
+        is_synced = state is ContentSyncState.SYNCED
+        file_node = self._insert_file(
+            node, node.course_dir, path, row_status, on_disk=is_synced
+        )
+        if is_synced:
+            file_node.dl.percent = 100
+        node.file_paths.add(path)
+        self._file_to_course[path] = (course_id, file_node)
+
+    def finish_refresh(
+        self, course_id: int, error: UiText | None = None
+    ) -> None:
+        """Finalize a course refresh, pruning unseen remote-only files."""
+        node = self._nodes.get(course_id)
+        seen = self._refresh_seen.pop(course_id, set())
+        if node is None:
+            return
+        if error is not None:
+            node.status = RowStatus.FAILED
+            return
+        if node.course_dir is not None:
+            seen_rels = {_rel_posix(p, node.course_dir) for p in seen}
+            self._prune_unseen_remote_files(node, seen_rels)
+        node.progress = None
+        files = node.iter_files()
+        if all(f.is_done for f in files):
+            node.status = RowStatus.SYNCED
+            node.progress_text = "100%"
+        else:
+            node.status = RowStatus.IDLE
+            done = sum(1 for f in files if f.is_done)
+            node.progress_text = str(Progress(done=done, total=len(files)))
+
+    def _prune_unseen_remote_files(
+        self, node: _CourseNode, seen_rels: set[str]
+    ) -> None:
+        for name in [
+            k
+            for k, f in node.root_files.items()
+            if not f.on_disk and f.rel_path not in seen_rels
+        ]:
+            del node.root_files[name]
+
+        def _prune_folder(folder: _FolderNode) -> bool:
+            for name in [
+                k
+                for k, f in folder.files.items()
+                if not f.on_disk and f.rel_path not in seen_rels
+            ]:
+                del folder.files[name]
+            for sub_name in [
+                k for k, sub in folder.folders.items() if _prune_folder(sub)
+            ]:
+                del folder.folders[sub_name]
+            return not folder.files and not folder.folders
+
+        for sub_name in [
+            k for k, sub in node.root_folders.items() if _prune_folder(sub)
+        ]:
+            del node.root_folders[sub_name]
+        if node.course_dir is not None:
+            kept_rels = {f.rel_path for f in node.iter_files()}
+            for path in [
+                p
+                for p in node.file_paths
+                if _rel_posix(p, node.course_dir) not in kept_rels
+            ]:
+                node.file_paths.discard(path)
+                self._file_to_course.pop(path, None)
+
     def _clear_course_children(self, node: _CourseNode) -> None:
         node.root_folders.clear()
         node.root_files.clear()
@@ -528,17 +714,19 @@ class CourseTree:
         course_dir: Path,
         path: Path,
         status: RowStatus,
+        *,
+        on_disk: bool = False,
     ) -> _FileNode:
         rel = path.relative_to(course_dir) if path.is_relative_to(course_dir) else path
-        rel_posix = rel.as_posix()
-        folder_parts = rel.parts[:-1]
         file_node = _FileNode(
-            id=f"file:{node.course_id}:{rel_posix}",
+            id=f"file:{node.course_id}:{rel.as_posix()}",
             name=rel.name,
-            rel_path=rel_posix,
+            rel_path=rel.as_posix(),
             status=status,
             discovered_status=status,
+            on_disk=on_disk,
         )
+        folder_parts = rel.parts[:-1]
         if not folder_parts:
             node.root_files[rel.name] = file_node
             return file_node

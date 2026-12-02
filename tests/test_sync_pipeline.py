@@ -1832,8 +1832,17 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         c_err = events_mod.CourseSyncCompleted(
             course=course, error=RemoteServiceError("boom")
         )
+        r_start = events_mod.CourseRefreshStarted(
+            course=course,
+            course_dir=Path("/tmp/Algebra"),  # noqa: S108
+        )
+        r_ok = events_mod.CourseRefreshCompleted(course=course)
+        r_err = events_mod.CourseRefreshCompleted(
+            course=course, error=RemoteServiceError("refresh boom")
+        )
         assert isinstance(t_fail.error, IDATSyncError)
         assert isinstance(c_err.error, IDATSyncError)
+        assert isinstance(r_err.error, IDATSyncError)
 
         for ev in (
             started,
@@ -1845,6 +1854,9 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             t_fail,
             c_ok,
             c_err,
+            r_start,
+            r_ok,
+            r_err,
         ):
             assert dataclasses.is_dataclass(ev)
             with self.assertRaises(dataclasses.FrozenInstanceError):
@@ -1860,6 +1872,9 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             events_mod.log_sync_event(c_ok)
             events_mod.log_sync_event(t_fail)
             events_mod.log_sync_event(c_err)
+            events_mod.log_sync_event(r_start)
+            events_mod.log_sync_event(r_ok)
+            events_mod.log_sync_event(r_err)
 
         assert [r.levelname for r in cm.records] == [
             "INFO",
@@ -1870,8 +1885,14 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             "INFO",
             "ERROR",
             "ERROR",
+            "INFO",
+            "INFO",
+            "ERROR",
         ]
         assert any("Course 'Algebra': 1 synced, 1 pending." in msg for msg in cm.output)
+        assert any("Refreshing course 'Algebra'..." in msg for msg in cm.output)
+        assert any("Refreshed course 'Algebra'." in msg for msg in cm.output)
+        assert any("Failed refreshing course 'Algebra': refresh boom" in msg for msg in cm.output)
 
     async def test_bootstrap_configure_logging_and_event_logging(self):
         """Configure logger handlers idempotently and avoid legacy publish attrs."""
@@ -2992,6 +3013,268 @@ class TestCourseAssignments(unittest.TestCase):
         course.apply_assignments(collection)
         assert mod_matched.inline_contents == [intro_a]
         assert mod_matched.contents == [attach_a]
+
+    def test_scan_local_courses_delegates_scan_mtimes_without_ensure_dir(self):
+        """scan_local_courses scans each course dir without creating folders."""
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                course = Course(id=7, name="Diseño: UI/UX")
+                course_dir = root / safe_filename(course.name)
+                file_a = course_dir / "S1" / "notes.pdf"
+                file_a.parent.mkdir(parents=True)
+                file_a.write_bytes(b"pdf")
+
+                fs = MagicMock(spec=FileSystemPort)
+                fs.scan_mtimes.return_value = {file_a: 123}
+                sync = IDATSync(
+                    course_repository=CourseRepository(
+                        MagicMock(spec=CourseGateway),
+                        MagicMock(spec=RecordingGateway),
+                        [],
+                    ),
+                    download_manager=DownloadManager([], fs),
+                    downloader_groups=[],
+                    file_system=fs,
+                    recordings_folder_name="Grabaciones",
+                )
+                result = await sync.scan_local_courses(root, [course])
+                assert result == {7: [file_a]}
+                fs.scan_mtimes.assert_called_once_with(course_dir)
+                assert fs.ensure_dir.call_count == 0
+
+        asyncio.run(run())
+
+    def test_fetch_course_contents_emits_refresh_events_and_caches_tasks_without_downloading(self):
+        """fetch_course_contents discovers sections/assignments, logs events, and caches pending tasks."""
+
+        class _FakeUrlStrategy(UrlContentStrategy):
+            def can_handle(self, url: str) -> bool:
+                return url.startswith("https://")
+
+            async def list_url_content(
+                self, url: str, filename: str, timemodified: int
+            ):
+                return [MoodleContent(Path(filename), timemodified, url)]
+
+        class _FakeMoodleDownloader(Downloader[MoodleContent]):
+            content_type = MoodleContent
+
+            def __init__(self) -> None:
+                self.downloaded: list[Path] = []
+
+            def can_handle(self, content: object) -> bool:
+                return isinstance(content, MoodleContent)
+
+            async def download(self, content: MoodleContent, *, on_progress=None) -> None:
+                self.downloaded.append(content.path)
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                course = Course(id=1, name="Algebra")
+                course_dir = root / "Algebra"
+                sections = [
+                    CourseSection(
+                        id=10,
+                        name="S1",
+                        modules=[
+                            CourseModule(
+                                id=100,
+                                name="Slides",
+                                contents=[
+                                    ModuleContent("new.pdf", "https://moodle/new.pdf", 200),
+                                    ModuleContent("old.pdf", "https://moodle/old.pdf", 100),
+                                ],
+                            ),
+                            CourseModule(id=101, name="Tarea 1", is_assignment=True),
+                        ],
+                    )
+                ]
+                assignments = Assignments(
+                    [
+                        Assignment(
+                            id=50,
+                            module_id=101,
+                            course_id=1,
+                            name="Tarea 1",
+                            contents=[
+                                ModuleContent("hw.pdf", "https://moodle/hw.pdf", 300)
+                            ],
+                        )
+                    ]
+                )
+                new_path = course_dir / "S1" / "Slides-[100]" / "new.pdf"
+                synced_path = course_dir / "S1" / "Slides-[100]" / "old.pdf"
+                hw_path = course_dir / "S1" / "Tarea 1-[101]" / "hw.pdf"
+
+                fs = MagicMock(spec=FileSystemPort)
+                fs.scan_mtimes.return_value = {synced_path: 100}
+
+                course_gw = MagicMock(spec=CourseGateway)
+                course_gw.get_course_sections = AsyncMock(return_value=sections)
+                course_gw.get_assignments = AsyncMock(return_value=assignments)
+                rec_gw = MagicMock(spec=RecordingGateway)
+                rec_gw.fetch_recordings = AsyncMock(return_value=[])
+
+                dl = _FakeMoodleDownloader()
+                sync = IDATSync(
+                    course_repository=CourseRepository(
+                        course_gw, rec_gw, [_FakeUrlStrategy()]
+                    ),
+                    download_manager=DownloadManager([dl], fs),
+                    downloader_groups=[[dl]],
+                    file_system=fs,
+                    recordings_folder_name="Grabaciones",
+                )
+
+                with self.assertLogs("idat_sync", level="DEBUG") as logs:
+                    events = [ev async for ev in sync.fetch_course_contents(root, course)]
+
+                assert events[0] == events_mod.CourseRefreshStarted(course, course_dir)
+                assert any(isinstance(e, events_mod.CourseFileDiscovered) for e in events)
+                assert any(
+                    e == events_mod.CourseDiscoveryCompleted(course, 1, 2)
+                    for e in events
+                )
+                assert events[-1] == events_mod.CourseRefreshCompleted(course)
+                assert any("Refreshing course" in line for line in logs.output)
+                assert fs.ensure_dir.call_count == 0
+                assert dl.downloaded == []
+                assert sync.has_cached_task(new_path) is True
+                assert sync.has_cached_task(hw_path) is True
+                assert sync.has_cached_task(synced_path) is False
+                course_gw.get_course_sections.assert_awaited_once_with(1)
+                course_gw.get_assignments.assert_awaited_once()
+                sync.clear_cached_tasks()
+                assert sync.has_cached_task(new_path) is False
+
+                # CredentialsExpiredError inside discovery TaskGroup unwraps cleanly
+                rec_gw.fetch_recordings = AsyncMock(
+                    side_effect=CredentialsExpiredError("expired")
+                )
+                with self.assertRaises(CredentialsExpiredError):
+                    _ = [ev async for ev in sync.fetch_course_contents(root, course)]
+
+        asyncio.run(run())
+
+    def test_download_item_serializes_same_group_and_runs_different_groups_concurrently(self):
+        """download_item ensures parent dir, logs events, serializes same group, and parallelizes different groups."""
+
+        class _FakeUrlStrategy(UrlContentStrategy):
+            def can_handle(self, url: str) -> bool:
+                return url.startswith("https://")
+
+            async def list_url_content(
+                self, url: str, filename: str, timemodified: int
+            ):
+                return [MoodleContent(Path(filename), timemodified, url)]
+
+        class _GatedDownloader(Downloader[MoodleContent]):
+            content_type = MoodleContent
+
+            def __init__(self, prefix: str) -> None:
+                self.prefix = prefix
+                self.active = 0
+                self.max_active = 0
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+
+            def can_handle(self, content: object) -> bool:
+                return isinstance(content, MoodleContent) and content.url.startswith(
+                    self.prefix
+                )
+
+            async def download(self, content: MoodleContent, *, on_progress=None) -> None:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                self.started.set()
+                try:
+                    if on_progress:
+                        on_progress(50, 100)
+                    await self.release.wait()
+                    if on_progress:
+                        on_progress(100, 100)
+                finally:
+                    self.active -= 1
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                course = Course(id=1, name="Algebra")
+                course_dir = root / "Algebra"
+                sections = [
+                    CourseSection(
+                        id=10,
+                        name="S1",
+                        modules=[
+                            CourseModule(
+                                id=100,
+                                name="Files",
+                                contents=[
+                                    ModuleContent("a1.pdf", "https://group-a/1.pdf", 200),
+                                    ModuleContent("a2.pdf", "https://group-a/2.pdf", 200),
+                                    ModuleContent("b1.pdf", "https://group-b/1.pdf", 200),
+                                ],
+                            )
+                        ],
+                    )
+                ]
+                p_a1 = course_dir / "S1" / "Files-[100]" / "a1.pdf"
+                p_a2 = course_dir / "S1" / "Files-[100]" / "a2.pdf"
+                p_b1 = course_dir / "S1" / "Files-[100]" / "b1.pdf"
+
+                fs = MagicMock(spec=FileSystemPort)
+                fs.scan_mtimes.return_value = {}
+                course_gw = MagicMock(spec=CourseGateway)
+                course_gw.get_course_sections = AsyncMock(return_value=sections)
+                rec_gw = MagicMock(spec=RecordingGateway)
+                rec_gw.fetch_recordings = AsyncMock(return_value=[])
+
+                dl_a = _GatedDownloader("https://group-a/")
+                dl_b = _GatedDownloader("https://group-b/")
+                sync = IDATSync(
+                    course_repository=CourseRepository(
+                        course_gw, rec_gw, [_FakeUrlStrategy()]
+                    ),
+                    download_manager=DownloadManager([dl_a, dl_b], fs),
+                    downloader_groups=[[dl_a], [dl_b]],
+                    file_system=fs,
+                    recordings_folder_name="Grabaciones",
+                    progress_interval=0.0,
+                )
+                _ = [ev async for ev in sync.fetch_course_contents(root, course)]
+
+                async def _collect(path: Path) -> list[SyncEvent]:
+                    return [ev async for ev in sync.download_item(path)]
+
+                with self.assertLogs("idat_sync", level="INFO") as logs:
+                    t_a1 = asyncio.create_task(_collect(p_a1))
+                    t_a2 = asyncio.create_task(_collect(p_a2))
+                    t_b1 = asyncio.create_task(_collect(p_b1))
+                    await asyncio.wait_for(dl_a.started.wait(), timeout=2.0)
+                    await asyncio.wait_for(dl_b.started.wait(), timeout=2.0)
+                    # Group A and Group B run concurrently; Group A never overlaps itself
+                    assert dl_a.active == 1
+                    assert dl_b.active == 1
+                    dl_a.release.set()
+                    dl_b.release.set()
+                    ev_a1, ev_a2, ev_b1 = await asyncio.gather(t_a1, t_a2, t_b1)
+
+                assert dl_a.max_active == 1
+                assert ev_a1[0] == events_mod.TaskDownloadStarted(p_a1)
+                assert any(isinstance(e, events_mod.TaskDownloadProgress) for e in ev_a1)
+                assert ev_a1[-1] == events_mod.TaskDownloadCompleted(p_a1)
+                assert ev_a2[-1] == events_mod.TaskDownloadCompleted(p_a2)
+                assert ev_b1[-1] == events_mod.TaskDownloadCompleted(p_b1)
+                assert any("Downloading " in line for line in logs.output)
+                fs.ensure_dir.assert_any_call(p_a1.parent)
+                assert sync.has_cached_task(p_a1) is False
+                assert sync.has_cached_task(p_a2) is False
+                assert sync.has_cached_task(p_b1) is False
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":

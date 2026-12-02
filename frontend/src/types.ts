@@ -148,6 +148,11 @@ export interface AppState {
   courses_loaded: boolean;
   is_syncing: boolean;
   can_sync: boolean;
+  has_active_tasks: boolean;
+  scanning_local: boolean;
+  refreshing_course_ids: number[];
+  bulk_sync_course_ids: number[];
+  can_download: boolean;
   courses: CourseNode[];
   activity: ActivitySnapshot;
 }
@@ -167,6 +172,8 @@ export interface PywebviewApi {
   toggle_term(term: string): Promise<void> | void;
   sync(): Promise<void> | void;
   sync_course(courseId: number): Promise<void> | void;
+  refresh_course(courseId: number): Promise<void> | void;
+  download_item(fileId: string): Promise<void> | void;
   cancel_sync(): Promise<void> | void;
   retry_load(): Promise<void> | void;
   open_file(fileId: string): Promise<void> | void;

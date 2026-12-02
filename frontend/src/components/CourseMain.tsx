@@ -73,7 +73,7 @@ function getStatusMeta(status: RowStatus) {
   };
 }
 
-const FileRow: Component<{ file: FileNode; flash: boolean }> = (props) => {
+const FileRow: Component<{ file: FileNode; flash: boolean; courseBlocked: boolean }> = (props) => {
   const isDownloading = () => props.file.status === "Downloading";
   const canOpen = () =>
     props.file.status === "Synced" || props.file.status === "Completed";
@@ -121,6 +121,24 @@ const FileRow: Component<{ file: FileNode; flash: boolean }> = (props) => {
           />
         </Show>
       </div>
+      <Show
+        when={
+          props.file.status === "New" ||
+          props.file.status === "Outdated" ||
+          props.file.status === "Failed"
+        }
+      >
+        <Button
+          disabled={!appState.can_download || props.courseBlocked}
+          onClick={(e) => {
+            e.stopPropagation();
+            callApi("download_item", props.file.id);
+          }}
+        >
+          <Icon name="dl" size={13} />
+          {t("course.downloadItem")}
+        </Button>
+      </Show>
       <StatusPill tone={meta().tone}>
         <Show when={meta().spin}>
           <Spinner class="w-[11px] h-[11px]" />
@@ -140,6 +158,7 @@ const FolderBranch: Component<{
   closedFolders: () => Record<string, boolean>;
   onToggleFolder: (id: string) => void;
   flashFileId: () => string | null;
+  courseBlocked: () => boolean;
 }> = (props) => {
   const compacted = createMemo(() => compactFolder(props.folder));
   const allFiles = createMemo(() => collectFiles(compacted().node.children));
@@ -200,12 +219,14 @@ const FolderBranch: Component<{
                     closedFolders={props.closedFolders}
                     onToggleFolder={props.onToggleFolder}
                     flashFileId={props.flashFileId}
+                    courseBlocked={props.courseBlocked}
                   />
                 ) : (
                   <Show when={matchesFilter(child, props.filter())}>
                     <FileRow
                       file={child}
                       flash={props.flashFileId() === child.id}
+                      courseBlocked={props.courseBlocked()}
                     />
                   </Show>
                 )
@@ -290,14 +311,30 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                   </p>
                 </div>
               </div>
-              <Button
-                variant="primary"
-                disabled={!appState.can_sync}
-                onClick={() => callApi("sync_course", course().id)}
-              >
-                <Icon name="dl" size={14} />
-                {appState.is_syncing ? t("sync.syncing") : t("course.syncCourse")}
-              </Button>
+              <div class="flex items-center gap-2">
+                <Button
+                  disabled={
+                    !appState.folder_path.trim() ||
+                    appState.scanning_local ||
+                    appState.refreshing_course_ids.includes(course().id) ||
+                    appState.bulk_sync_course_ids.includes(course().id)
+                  }
+                  onClick={() => callApi("refresh_course", course().id)}
+                >
+                  <Show when={appState.refreshing_course_ids.includes(course().id)}>
+                    <Spinner class="w-[12px] h-[12px]" />
+                  </Show>
+                  {t("course.refreshCourse")}
+                </Button>
+                <Button
+                  variant="primary"
+                  disabled={!appState.can_sync}
+                  onClick={() => callApi("sync_course", course().id)}
+                >
+                  <Icon name="dl" size={14} />
+                  {appState.is_syncing ? t("sync.syncing") : t("course.syncCourse")}
+                </Button>
+              </div>
               <div class="flex flex-wrap gap-y-1 gap-x-3 text-xs text-muted w-full order-3">
                 <span class="inline-flex items-center gap-[5px]">
                   <i class="w-[7px] h-[7px] rounded-full bg-ok" />
@@ -380,24 +417,29 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 }
               >
                 <For each={course().children}>
-                  {(child) =>
-                    child.type === "folder" ? (
+                  {(child) => {
+                    const isCourseBlocked = () =>
+                      appState.refreshing_course_ids.includes(course().id) ||
+                      appState.bulk_sync_course_ids.includes(course().id);
+                    return child.type === "folder" ? (
                       <FolderBranch
                         folder={child}
                         filter={props.filter}
                         closedFolders={props.closedFolders}
                         onToggleFolder={props.onToggleFolder}
                         flashFileId={props.flashFileId}
+                        courseBlocked={isCourseBlocked}
                       />
                     ) : (
                       <Show when={matchesFilter(child, props.filter())}>
                         <FileRow
                           file={child}
                           flash={props.flashFileId() === child.id}
+                          courseBlocked={isCourseBlocked()}
                         />
                       </Show>
-                    )
-                  }
+                    );
+                  }}
                 </For>
               </Show>
             </div>

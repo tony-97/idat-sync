@@ -857,6 +857,519 @@ class TestSyncFrameMessages(unittest.TestCase):
 
         asyncio.run(exercise())
 
+    def test_course_tree_load_and_reset_local_files(self):
+        """load_local_files populates Synced openable rows without polluting activity."""
+        from idat_sync.domain.course import Course
+        from idat_sync.ui.course_tree import CourseTree, RowStatus
+
+        tree = CourseTree()
+        course = Course(id=5, name="Diseño: UI/UX")
+        tree.set_courses([course], {5})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            from idat_sync.domain.path_utils import safe_filename
+
+            root = Path(tmp)
+            course_dir = root / safe_filename(course.name)
+            file_path = course_dir / "S1" / "syllabus.pdf"
+            file_path.parent.mkdir(parents=True)
+            file_path.write_bytes(b"pdf")
+
+            tree.load_local_files(root, {5: [file_path]})
+            rows = tree.to_dict()
+            assert len(rows) == 1
+            assert rows[0]["status"] == RowStatus.IDLE
+            children = rows[0]["children"]
+            assert len(children) == 1
+            assert children[0]["name"] == "S1"
+            file_row = children[0]["children"][0]
+            assert file_row["status"] == RowStatus.SYNCED
+            assert tree.resolve_openable_file(file_row["id"]) == file_path
+            act = tree.activity_to_dict()
+            assert act["total_pending"] == 0
+            assert act["skipped"] == 0
+
+            tree.reset_local_files()
+            rows_after = tree.to_dict()
+            assert rows_after[0]["children"] == []
+            assert rows_after[0]["status"] == RowStatus.IDLE
+            assert tree.resolve_openable_file(file_row["id"]) is None
+
+    def test_sync_frame_local_scan_on_load_and_folder_switch(self):
+        """SyncFrame scans local courses on load and folder change, dropping stale scans."""
+        from idat_sync.domain.course import Course
+        from idat_sync.ui.sync_frame import SyncFrame
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                root1 = Path(tmp) / "f1"
+                root2 = Path(tmp) / "f2"
+                root1.mkdir()
+                root2.mkdir()
+                course = Course(id=1, name="Algebra")
+                f1_file = root1 / "Algebra" / "a.pdf"
+                f2_file = root2 / "Algebra" / "b.pdf"
+
+                gate = asyncio.Event()
+                scan_calls: list[Path] = []
+                cleared: list[bool] = []
+
+                async def fake_scan(root: Path, _courses):
+                    scan_calls.append(Path(root))
+                    if Path(root) == root1:
+                        await gate.wait()
+                        return {1: [f1_file]}
+                    return {1: [f2_file]}
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[course])
+                mock_sync.scan_local_courses = fake_scan
+                mock_sync.clear_cached_tasks = lambda: cleared.append(True)
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=str(root1),
+                )
+                with patch(
+                    "idat_sync.ui.sync_frame.create_sync_service",
+                    AsyncMock(return_value=mock_sync),
+                ):
+                    load_task = asyncio.create_task(frame.load_idat_sync(MagicMock()))
+                    await asyncio.sleep(0)
+                    # Switch folder while first scan is still in flight
+                    frame.set_folder_path(str(root2))
+                    await asyncio.sleep(0)
+                    gate.set()
+                    await load_task
+                    await asyncio.sleep(0)
+
+                assert cleared == [True]
+                rows = frame.course_tree.to_dict()
+                assert len(rows[0]["children"]) == 1
+                assert rows[0]["children"][0]["name"] == "b.pdf"
+                assert frame.error == ""
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_course_tree_refresh_merges_and_prunes_without_polluting_activity(self):
+        """start_refresh/add_refreshed_file/finish_refresh merge on_disk files and prune stale remote-only files."""
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.course_tree import CourseTree, RowStatus
+
+        tree = CourseTree()
+        course = Course(id=1, name="Algebra")
+        tree.set_courses([course], {1})
+        course_dir = Path("/tmp/Algebra")
+        on_disk_path = course_dir / "S1" / "local.pdf"
+        stale_remote_path = course_dir / "S1" / "stale.pdf"
+        new_remote_path = course_dir / "S1" / "new.pdf"
+
+        # 1. Load local file
+        tree.load_local_files(Path("/tmp"), {1: [on_disk_path]})
+
+        # 2. First refresh discovers stale_remote_path as NEW
+        tree.start_refresh(1, course_dir)
+        assert tree.to_dict()[0]["status"] == RowStatus.FETCHING
+        tree.add_refreshed_file(1, stale_remote_path, ContentSyncState.NEW)
+        tree.finish_refresh(1)
+        assert tree.to_dict()[0]["status"] == RowStatus.IDLE
+
+        # 3. Second refresh: on_disk_path is OUTDATED, new_remote_path is NEW, stale_remote_path is gone
+        tree.start_refresh(1, course_dir)
+        tree.add_refreshed_file(1, on_disk_path, ContentSyncState.OUTDATED)
+        tree.add_refreshed_file(1, new_remote_path, ContentSyncState.NEW)
+        tree.finish_refresh(1)
+
+        rows = tree.to_dict()
+        assert rows[0]["status"] == RowStatus.IDLE
+        files = {f["name"]: f for f in rows[0]["children"][0]["children"]}
+        assert set(files.keys()) == {"local.pdf", "new.pdf"}
+        assert files["local.pdf"]["status"] == RowStatus.OUTDATED
+        assert files["new.pdf"]["status"] == RowStatus.NEW
+        assert tree.activity_to_dict()["total_pending"] == 0
+
+    def test_sync_frame_refresh_course_concurrent_and_mutually_exclusive(self):
+        """SyncFrame.refresh_course runs concurrently across courses and gates can_sync."""
+        from idat_sync.application.events import (
+            CourseDiscoveryCompleted,
+            CourseFileDiscovered,
+            CourseRefreshCompleted,
+            CourseRefreshStarted,
+        )
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.sync_frame import SyncFrame
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra")
+                c2 = Course(id=2, name="Calculo")
+                gate = asyncio.Event()
+                entered = asyncio.Event()
+                fetch_calls: list[int] = []
+
+                async def fake_fetch(root: Path, course: Course):
+                    fetch_calls.append(course.id)
+                    cdir = Path(root) / course.name
+                    yield CourseRefreshStarted(course, cdir)
+                    if course.id == 1:
+                        entered.set()
+                        await gate.wait()
+                    yield CourseFileDiscovered(course, cdir / "a.pdf", ContentSyncState.NEW)
+                    yield CourseDiscoveryCompleted(course, 0, 1)
+                    yield CourseRefreshCompleted(course)
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[c1, c2])
+                mock_sync.scan_local_courses = AsyncMock(return_value={1: [], 2: []})
+                mock_sync.fetch_course_contents = fake_fetch
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        AsyncMock(return_value=mock_sync),
+                    ),
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                ):
+                    await frame.load_idat_sync(MagicMock())
+                    t1 = asyncio.create_task(frame.refresh_course(1))
+                    await asyncio.wait_for(entered.wait(), timeout=2.0)
+                    assert frame.can_sync is False
+                    assert frame.has_active_tasks is True
+                    # Duplicate refresh on course 1 is ignored, course 2 runs concurrently
+                    await frame.refresh_course(1)
+                    await frame.refresh_course(2)
+                    assert set(fetch_calls) == {1, 2}
+                    gate.set()
+                    await t1
+                    assert frame.can_sync is True
+                    assert frame.has_active_tasks is False
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_course_tree_resolve_downloadable_file_and_activity_isolation(self):
+        """resolve_downloadable_file, _activity_file_paths, and course Completed transition."""
+        from idat_sync.application.events import TaskDownloadCompleted, TaskDownloadStarted
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.course_tree import CourseTree, RowStatus
+
+        tree = CourseTree()
+        course = Course(id=1, name="Algebra")
+        tree.set_courses([course], {1})
+        cdir = Path("/tmp/Algebra")
+        p1 = cdir / "S1" / "a.pdf"
+        p2 = cdir / "S1" / "b.pdf"
+
+        tree.start_refresh(1, cdir)
+        tree.add_refreshed_file(1, p1, ContentSyncState.NEW)
+        tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
+        tree.finish_refresh(1)
+
+        files = {f["name"]: f for f in tree.to_dict()[0]["children"][0]["children"]}
+        f1_id = files["a.pdf"]["id"]
+        assert tree.resolve_downloadable_file(f1_id) == (1, p1)
+
+        # Start individual download for p1; p2 should NOT appear in activity queued!
+        tree.set_file_status(p1, RowStatus.DOWNLOADING)
+        act = tree.activity_to_dict()
+        assert len(act["downloading"]) == 1
+        assert act["queued"] == []
+
+        tree.set_file_status(p1, RowStatus.COMPLETED)
+        assert tree.resolve_downloadable_file(f1_id) is None
+        assert tree.to_dict()[0]["status"] == RowStatus.IDLE
+
+        # Download p2 -> last pending file finishes -> course transitions to COMPLETED
+        tree.set_file_status(p2, RowStatus.DOWNLOADING)
+        tree.set_file_status(p2, RowStatus.COMPLETED)
+        assert tree.to_dict()[0]["status"] == RowStatus.COMPLETED
+
+    def test_sync_frame_download_item_concurrent_and_error_isolation(self):
+        """SyncFrame.download_item runs concurrently, isolates row errors, and exposes state in to_dict()."""
+        from idat_sync.application.events import (
+            TaskDownloadCompleted,
+            TaskDownloadFailed,
+            TaskDownloadStarted,
+        )
+        from idat_sync.application.exceptions import RemoteServiceError
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.sync_frame import SyncFrame
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra")
+                cdir = Path(tmp) / "Algebra"
+                p1 = cdir / "S1" / "a.pdf"
+                p2 = cdir / "S1" / "b.pdf"
+
+                async def fake_dl(path: Path):
+                    yield TaskDownloadStarted(path)
+                    if path == p1:
+                        yield TaskDownloadCompleted(path)
+                    else:
+                        yield TaskDownloadFailed(path, RemoteServiceError("502"))
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[c1])
+                mock_sync.scan_local_courses = AsyncMock(return_value={1: []})
+                mock_sync.has_cached_task = MagicMock(return_value=True)
+                mock_sync.download_item = fake_dl
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        AsyncMock(return_value=mock_sync),
+                    ),
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                ):
+                    await frame.load_idat_sync(MagicMock())
+                    frame.course_tree.start_refresh(1, cdir)
+                    frame.course_tree.add_refreshed_file(1, p1, ContentSyncState.NEW)
+                    frame.course_tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
+                    frame.course_tree.finish_refresh(1)
+                    files = {
+                        f["name"]: f["id"]
+                        for f in frame.course_tree.to_dict()[0]["children"][0]["children"]
+                    }
+                    state = frame.to_dict()
+                    assert state["can_download"] is True
+                    assert state["has_active_tasks"] is False
+                    assert state["refreshing_course_ids"] == []
+                    assert state["bulk_sync_course_ids"] == []
+
+                    await asyncio.gather(
+                        frame.download_item(files["a.pdf"]),
+                        frame.download_item(files["b.pdf"]),
+                    )
+                    assert frame.error == ""
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_course_tree_reset_local_files_empty_refresh_and_on_disk_completion(self):
+        """reset_local_files keeps IDLE courses out of SYNCING; empty refresh ends SYNCED."""
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.course_tree import CourseTree, RowStatus
+
+        tree = CourseTree()
+        course = Course(id=1, name="Algebra")
+        tree.set_courses([course], {1})
+        cdir = Path("/tmp/Algebra")
+        p1 = cdir / "a.pdf"
+        p2 = cdir / "b.pdf"
+
+        tree.reset_local_files()
+        tree.start_refresh(1, cdir)
+        tree.finish_refresh(1)
+        assert tree.to_dict()[0]["status"] == RowStatus.SYNCED
+
+        tree.start_refresh(1, cdir)
+        tree.add_refreshed_file(1, p1, ContentSyncState.NEW)
+        tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
+        tree.finish_refresh(1)
+        assert tree.to_dict()[0]["status"] == RowStatus.IDLE
+
+        tree.set_file_status(p1, RowStatus.DOWNLOADING)
+        tree.set_file_status(p1, RowStatus.COMPLETED)
+        assert tree.to_dict()[0]["status"] == RowStatus.IDLE
+        # Subsequent refresh without p1 preserves p1 because on_disk=True
+        tree.start_refresh(1, cdir)
+        tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
+        tree.finish_refresh(1)
+        names = {f["name"] for f in tree.to_dict()[0]["children"]}
+        assert names == {"a.pdf", "b.pdf"}
+
+    def test_sync_frame_concurrency_matrix_progress_and_error_formatting(self):
+        """Bulk Sync on Course A allows Refresh/Download on Course B; progress uses push_progress."""
+        from idat_sync.application.events import (
+            CourseRefreshCompleted,
+            CourseRefreshStarted,
+            CourseSyncCompleted,
+            CourseSyncStarted,
+            TaskDownloadCompleted,
+            TaskDownloadProgress,
+            TaskDownloadStarted,
+        )
+        from idat_sync.application.ports import FileSystemError, RemoteServiceError
+        from idat_sync.domain.course import Course
+        from idat_sync.domain.sync import ContentSyncState
+        from idat_sync.ui.sync_frame import SyncFrame
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra", category="2026-I")
+                c2 = Course(id=2, name="Calculo", category="2026-I")
+                c2_dir = Path(tmp) / "Calculo"
+                p2 = c2_dir / "notes.pdf"
+
+                sync_entered = asyncio.Event()
+                sync_release = asyncio.Event()
+                refreshed: list[int] = []
+
+                async def fake_sync_courses(_root, courses):
+                    for c in courses:
+                        yield CourseSyncStarted(c, Path(tmp) / c.name)
+                        sync_entered.set()
+                        await sync_release.wait()
+                        yield CourseSyncCompleted(c)
+
+                async def fake_fetch(root: Path, course: Course):
+                    refreshed.append(course.id)
+                    cdir = Path(root) / course.name
+                    yield CourseRefreshStarted(course, cdir)
+                    if course.id == 2:
+                        yield CourseRefreshCompleted(course, RemoteServiceError("boom"))
+                    else:
+                        yield CourseRefreshCompleted(course)
+
+                async def fake_dl(path: Path):
+                    yield TaskDownloadStarted(path)
+                    yield TaskDownloadProgress(path, 50, 100)
+                    yield TaskDownloadCompleted(path)
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[c1, c2])
+                mock_sync.scan_local_courses = AsyncMock(
+                    side_effect=FileSystemError("unreadable")
+                )
+                mock_sync.sync_courses = fake_sync_courses
+                mock_sync.fetch_course_contents = fake_fetch
+                mock_sync.has_cached_task = MagicMock(return_value=True)
+                mock_sync.download_item = fake_dl
+                mock_sync.aclose = AsyncMock()
+
+                app = MagicMock()
+                cfg = MagicMock()
+                cfg.log_file = Path("idat_sync.log")
+                frame = SyncFrame(
+                    app=app, credentials=MagicMock(), config=cfg, folder_path=tmp
+                )
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        AsyncMock(return_value=mock_sync),
+                    ),
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                ):
+                    await frame.load_idat_sync(MagicMock())
+                    # FileSystemError during local scan is silently ignored
+                    assert frame.error == ""
+                    assert frame.in_progress_ids == {1, 2}
+
+                    # Pre-populate Course B file to test download_item during Course A bulk sync
+                    frame.course_tree.start_refresh(2, c2_dir)
+                    frame.course_tree.add_refreshed_file(2, p2, ContentSyncState.NEW)
+                    frame.course_tree.finish_refresh(2)
+                    p2_id = frame.course_tree.to_dict()[1]["children"][0]["id"]
+
+                    sync_task = asyncio.create_task(frame.sync_course(1))
+                    await asyncio.wait_for(sync_entered.wait(), timeout=2.0)
+                    assert frame.to_dict()["bulk_sync_course_ids"] == [1]
+
+                    # Course A refresh blocked; Course B download & refresh allowed
+                    await frame.refresh_course(1)
+                    assert refreshed == []
+                    await frame.download_item(p2_id)
+                    app.push_progress.assert_called_once()
+                    await frame.refresh_course(2)
+                    assert refreshed == [2]
+                    assert frame.error_msg is not None
+                    assert frame.error_msg["code"] == "with_log_hint"
+
+                    # do_logout is blocked while has_active_tasks is True
+                    await frame.do_logout()
+                    app.switch_to_login.assert_not_called()
+
+                    sync_release.set()
+                    await sync_task
+                    assert frame.to_dict()["bulk_sync_course_ids"] == []
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
+    def test_sync_frame_credentials_expired_global_abort_and_aclose(self):
+        """CredentialsExpiredError cancels sibling tasks and sets formatted error; aclose cancels all."""
+        from idat_sync.application.events import CourseRefreshStarted
+        from idat_sync.application.ports import CredentialsExpiredError
+        from idat_sync.domain.course import Course
+        from idat_sync.ui.sync_frame import SyncFrame
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra")
+                c2 = Course(id=2, name="Calculo")
+                c1_entered = asyncio.Event()
+                c1_cancelled = False
+
+                async def fake_fetch(root: Path, course: Course):
+                    nonlocal c1_cancelled
+                    cdir = Path(root) / course.name
+                    yield CourseRefreshStarted(course, cdir)
+                    if course.id == 1:
+                        c1_entered.set()
+                        try:
+                            await asyncio.Future()
+                        except asyncio.CancelledError:
+                            c1_cancelled = True
+                            raise
+                    raise CredentialsExpiredError("expired")
+
+                mock_sync = MagicMock()
+                mock_sync.list_courses = AsyncMock(return_value=[c1, c2])
+                mock_sync.scan_local_courses = AsyncMock(return_value={1: [], 2: []})
+                mock_sync.fetch_course_contents = fake_fetch
+                mock_sync.aclose = AsyncMock()
+
+                frame = SyncFrame(
+                    app=MagicMock(),
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                with (
+                    patch(
+                        "idat_sync.ui.sync_frame.create_sync_service",
+                        AsyncMock(return_value=mock_sync),
+                    ),
+                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
+                ):
+                    await frame.load_idat_sync(MagicMock())
+                    t1 = asyncio.create_task(frame.refresh_course(1))
+                    await asyncio.wait_for(c1_entered.wait(), timeout=2.0)
+                    await frame.refresh_course(2)
+                    with self.assertRaises(asyncio.CancelledError):
+                        await t1
+                    assert c1_cancelled is True
+                    assert frame.auth_expired is True
+                    assert frame.error_msg is not None
+                    assert frame.error_msg["code"] == "credentials_expired"
+                await frame.aclose()
+
+        asyncio.run(exercise())
+
 
 if __name__ == "__main__":
     unittest.main()

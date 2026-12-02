@@ -76,6 +76,8 @@ export const en = {
     "course.noCourses": "No courses found.",
     "course.loadingCourses": "Loading enrolled courses…",
     "course.syncCourse": "Sync course",
+    "course.refreshCourse": "Refresh",
+    "course.downloadItem": "Download",
     "course.statUpToDate": "{count} up to date",
     "course.statOutdated_one": "{count} outdated",
     "course.statOutdated_other": "{count} outdated",

@@ -81,6 +81,22 @@ class CourseSyncCompleted:
     error: IDATSyncError | None = None
 
 
+@dataclass(frozen=True)
+class CourseRefreshStarted:
+    """Emitted when fetch-only refresh begins for a course."""
+
+    course: Course
+    course_dir: Path
+
+
+@dataclass(frozen=True)
+class CourseRefreshCompleted:
+    """Emitted when fetch-only refresh finishes for a course."""
+
+    course: Course
+    error: IDATSyncError | None = None
+
+
 SyncEvent = (
     CourseSyncStarted
     | CourseFileDiscovered
@@ -90,7 +106,25 @@ SyncEvent = (
     | TaskDownloadCompleted
     | TaskDownloadFailed
     | CourseSyncCompleted
+    | CourseRefreshStarted
+    | CourseRefreshCompleted
 )
+
+
+def _log_course_event(
+    event: CourseSyncCompleted | CourseRefreshStarted | CourseRefreshCompleted,
+) -> None:
+    match event:
+        case CourseSyncCompleted(course=course, error=None):
+            _logger.info("Completed course '%s'.", course.name)
+        case CourseSyncCompleted(course=course, error=error):
+            _logger.error("Failed syncing course '%s': %s", course.name, error)
+        case CourseRefreshStarted(course=course):
+            _logger.info("Refreshing course '%s'...", course.name)
+        case CourseRefreshCompleted(course=course, error=None):
+            _logger.info("Refreshed course '%s'.", course.name)
+        case CourseRefreshCompleted(course=course, error=error):
+            _logger.error("Failed refreshing course '%s': %s", course.name, error)
 
 
 def log_sync_event(event: SyncEvent) -> None:
@@ -122,15 +156,15 @@ def log_sync_event(event: SyncEvent) -> None:
             _logger.info("Downloaded %s", path)
         case TaskDownloadFailed(path=path, error=error):
             _logger.error("Failed downloading %s: %s", path, error)
-        case CourseSyncCompleted(course=course, error=None):
-            _logger.info("Completed course '%s'.", course.name)
-        case CourseSyncCompleted(course=course, error=error):
-            _logger.error("Failed syncing course '%s': %s", course.name, error)
+        case CourseSyncCompleted() | CourseRefreshStarted() | CourseRefreshCompleted():
+            _log_course_event(event)
 
 
 __all__ = [
     "CourseDiscoveryCompleted",
     "CourseFileDiscovered",
+    "CourseRefreshCompleted",
+    "CourseRefreshStarted",
     "CourseSyncCompleted",
     "CourseSyncStarted",
     "SyncEvent",
