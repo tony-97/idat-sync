@@ -271,9 +271,8 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
   );
   const syncedCount = () =>
     allFiles().filter((f) => f.status === "Synced" || f.status === "Completed").length;
-  const outdatedCount = () =>
-    allFiles().filter((f) => f.status === "Outdated").length;
-  const newCount = () => allFiles().filter((f) => f.status === "New").length;
+  const needCount = () =>
+    allFiles().filter((f) => f.status === "New" || f.status === "Outdated").length;
   const syncCount = () =>
     allFiles().filter((f) => f.status === "Downloading").length;
   const failedCount = () =>
@@ -335,29 +334,6 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                   {appState.is_syncing ? t("sync.syncing") : t("course.syncCourse")}
                 </Button>
               </div>
-              <div class="flex flex-wrap gap-y-1 gap-x-3 text-xs text-muted w-full order-3">
-                <span class="inline-flex items-center gap-[5px]">
-                  <i class="w-[7px] h-[7px] rounded-full bg-ok" />
-                  {t("course.statUpToDate", { count: syncedCount() })}
-                </span>
-                <span class="inline-flex items-center gap-[5px]">
-                  <i class="w-[7px] h-[7px] rounded-full bg-warn" />
-                  {tCount("course.statOutdated", outdatedCount())}
-                </span>
-                <span class="inline-flex items-center gap-[5px]">
-                  <i class="w-[7px] h-[7px] rounded-full bg-info" />
-                  {tCount("course.statNew", newCount())}
-                </span>
-                <Show when={failedCount() > 0}>
-                  <span class="inline-flex items-center gap-[5px]">
-                    <i class="w-[7px] h-[7px] rounded-full bg-err" />
-                    {t("course.statFailed", { count: failedCount() })}
-                  </span>
-                </Show>
-                <span class="inline-flex items-center gap-[5px]">
-                  {tCount("course.statDiscovered", allFiles().length)}
-                </span>
-              </div>
             </div>
 
             <div class="flex-none flex gap-1.5 overflow-x-auto px-3.5 pt-1.5 pb-2.5 [scrollbar-width:none] desk:px-5 desk:pt-2 desk:pb-3">
@@ -370,34 +346,39 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
               </FilterChip>
               <FilterChip
                 active={props.filter() === "need"}
-                count={newCount() + outdatedCount()}
+                count={needCount()}
                 onClick={() => props.onFilterChange("need")}
               >
+                <i class="w-[7px] h-[7px] rounded-full bg-warn" />
                 {t("course.filterNeed")}
               </FilterChip>
-              <FilterChip
-                active={props.filter() === "sync"}
-                count={syncCount()}
-                onClick={() => props.onFilterChange("sync")}
-              >
-                <Show when={syncCount() > 0}>
-                  <span class="w-[7px] h-[7px] rounded-full bg-accent animate-[pulse-live_1.2s_infinite]" />
-                </Show>
-                {t("course.filterSync")}
-              </FilterChip>
+              <Show when={syncCount() > 0 || props.filter() === "sync"}>
+                <FilterChip
+                  active={props.filter() === "sync"}
+                  count={syncCount()}
+                  onClick={() => props.onFilterChange("sync")}
+                >
+                  <Show when={syncCount() > 0}>
+                    <span class="w-[7px] h-[7px] rounded-full bg-accent animate-[pulse-live_1.2s_infinite]" />
+                  </Show>
+                  {t("course.filterSync")}
+                </FilterChip>
+              </Show>
               <FilterChip
                 active={props.filter() === "done"}
                 count={syncedCount()}
                 onClick={() => props.onFilterChange("done")}
               >
+                <i class="w-[7px] h-[7px] rounded-full bg-ok" />
                 {t("course.filterDone")}
               </FilterChip>
-              <Show when={failedCount() > 0}>
+              <Show when={failedCount() > 0 || props.filter() === "failed"}>
                 <FilterChip
                   active={props.filter() === "failed"}
                   count={failedCount()}
                   onClick={() => props.onFilterChange("failed")}
                 >
+                  <i class="w-[7px] h-[7px] rounded-full bg-err" />
                   {t("course.filterFailed")}
                 </FilterChip>
               </Show>
