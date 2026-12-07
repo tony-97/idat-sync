@@ -165,6 +165,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         self.sharepoint_downloader = SharepointDownloader(client=MagicMock())
         self.recording_downloader = RecordingDownloader(
             cookies=[],
+            sharepoint_host="idat628.sharepoint.com",
             sharepoint_personal_host="idat628-my.sharepoint.com",
             rate_limiter=AsyncRateLimiter(0.0),
         )
@@ -770,6 +771,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
 
         rec_dl = RecordingDownloader(
             cookies=[],
+            sharepoint_host="contoso.sharepoint.com",
             sharepoint_personal_host="contoso-my.sharepoint.com",
             rate_limiter=AsyncRateLimiter(0.0),
         )
@@ -910,7 +912,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         events = [event async for event in sync.sync_course(course, Path("target_dir"))]
 
         mock_fs.ensure_dir.assert_any_call(Path("target_dir") / "Videos")
-        mock_rec_gw.fetch_recordings.assert_called_once_with("Algorithms")
+        mock_rec_gw.fetch_recordings.assert_called_once_with(course)
         assert (
             CourseFileDiscovered(
                 course, Path("target_dir") / "Videos" / "rec.mp4", ContentSyncState.NEW
@@ -1004,6 +1006,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert sp_dl.sharepoint_client is sp_adapter.sp_client
         assert not hasattr(moodle_dl, "request_delay")
         assert not hasattr(sp_dl, "request_delay")
+        assert rec_dl.sharepoint_host == "contoso.sharepoint.com"
         assert rec_dl.sharepoint_personal_host == "contoso-my.sharepoint.com"
         assert rec_dl.rate_limiter is sp_adapter.sp_client.rate_limiter
 
@@ -1091,11 +1094,15 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 target, 1700000000, "https://idat628-my.sharepoint.com/:v:/r/video.mp4"
             )
             dl = RecordingDownloader(
-                [], "idat628-my.sharepoint.com", AsyncRateLimiter(0.0)
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
             )
             with self.assertRaisesRegex(TypeError, "request_delay"):
                 RecordingDownloader(  # pylint: disable=unexpected-keyword-arg,no-value-for-parameter
                     cookies=[],
+                    sharepoint_host="idat628.sharepoint.com",
                     sharepoint_personal_host="idat628-my.sharepoint.com",
                     request_delay=1.0,  # type: ignore[call-arg]
                 )
@@ -1116,7 +1123,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
 
             paced_limiter = AsyncRateLimiter(15.0)
             paced_dl = RecordingDownloader(
-                [], "idat628-my.sharepoint.com", paced_limiter
+                [], "idat628.sharepoint.com", "idat628-my.sharepoint.com", paced_limiter
             )
             with patch(
                 "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
@@ -1169,7 +1176,10 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 "https://idat628-my.sharepoint.com/:v:/r/video.mp4",
             )
             dl = RecordingDownloader(
-                [], "idat628-my.sharepoint.com", AsyncRateLimiter(0.0)
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
             )
             http_cause = urllib.error.HTTPError(
                 content.url, 502, "Bad Gateway", hdrs=None, fp=None
@@ -1592,7 +1602,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         )
         discovery_cancelled = False
 
-        async def _slow_recordings(_course_name: str) -> list[RecordingContent]:
+        async def _slow_recordings(_course: Course) -> list[RecordingContent]:
             nonlocal discovery_cancelled
             discovery_started.set()
             try:
@@ -1653,7 +1663,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                     worker_cancelled = True
                     raise
 
-        async def _failing_recordings(_course_name: str) -> list[RecordingContent]:
+        async def _failing_recordings(_course: Course) -> list[RecordingContent]:
             await worker_started.wait()
             raise CredentialsExpiredError("401 discovery expired")
 
@@ -2342,7 +2352,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 ]
             )
 
-        async def _slow_recordings(_name: str) -> list[RecordingContent]:
+        async def _slow_recordings(_course: Course) -> list[RecordingContent]:
             await release_recordings.wait()
             return [
                 RecordingContent(Path("Semana 1/video.mp4"), 90, "http://v/1"),
@@ -2612,7 +2622,10 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             assert fs.read_bytes(deep_string) == b"hello long path"
 
             rec_dl = RecordingDownloader(
-                [], "idat628-my.sharepoint.com", AsyncRateLimiter(0.0)
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
             )
             captured_outtmpl: list[str] = []
 
@@ -2659,7 +2672,10 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 "https://idat628-my.sharepoint.com/:v:/r/video.mp4",
             )
             dl = RecordingDownloader(
-                [], "idat628-my.sharepoint.com", AsyncRateLimiter(0.0)
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
             )
 
             def fake_ydl_factory(opts):
@@ -2698,6 +2714,52 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 await asyncio.sleep(0)
                 assert progress_ticks == [(128, None)]
                 release.set()
+
+    def test_recording_downloader_can_handle_dual_hosts(self):
+        """Match exact personal and site hosts for /:v: and /stream.aspx URLs."""
+        dl = RecordingDownloader(
+            [],
+            sharepoint_host="contoso.sharepoint.com",
+            sharepoint_personal_host="contoso-my.sharepoint.com",
+            rate_limiter=AsyncRateLimiter(0.0),
+        )
+        assert dl.can_handle(
+            RecordingContent(
+                Path("rec1.mp4"),
+                0,
+                "https://contoso-my.sharepoint.com/:v:/r/personal/u/rec1.mp4",
+            )
+        )
+        assert dl.can_handle(
+            RecordingContent(
+                Path("rec2.mp4"),
+                0,
+                "https://contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx"
+                "?id=%2Fsites%2FAlg%2Frec2.mp4",
+            )
+        )
+        assert dl.can_handle(
+            RecordingContent(
+                Path("rec3.mp4"),
+                0,
+                "https://CONTOSO.SHAREPOINT.COM/sites/Alg/_layouts/15/STREAM.ASPX?id=1",
+            )
+        )
+        for rejected in (
+            "https://evil-contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx?id=1",
+            "https://evil-contoso-my.sharepoint.com/:v:/r/video.mp4",
+            "https://contoso.sharepoint.com/sites/Alg/fake_stream.aspx?id=1",
+            "https://other.sharepoint.com/sites/Alg/_layouts/15/stream.aspx?id=1",
+            "https:///sites/Alg/_layouts/15/stream.aspx?id=1",
+        ):
+            assert not dl.can_handle(RecordingContent(Path("bad.mp4"), 0, rejected))
+
+        with self.assertRaises(TypeError):
+            RecordingDownloader(  # type: ignore[call-arg]  # pylint: disable=no-value-for-parameter
+                [],
+                sharepoint_personal_host="contoso-my.sharepoint.com",
+                rate_limiter=AsyncRateLimiter(0.0),
+            )
 
     def test_safe_path_segment_and_suffixed_segment_ignore_fake_long_extensions(self):
         """Treat >15 char or whitespace suffixes as part of stem, not extensions."""

@@ -2,6 +2,7 @@
 
 import html
 import logging
+import re
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlparse
@@ -171,6 +172,11 @@ class MoodleAdapter:
     # Domain-facing Retrieval Methods
     # -------------------------------------------------------------------------
 
+    @staticmethod
+    def _extract_section_code(shortname: object) -> str:
+        match = re.search(r"-(\d+)$", str(shortname or "").strip())
+        return match.group(1) if match else ""
+
     async def list_courses(self) -> list[Course]:
         """List all enrolled courses with basic metadata (id, name, category)."""
         raw_courses = await self.client.fetch_enrolled_courses()
@@ -187,6 +193,7 @@ class MoodleAdapter:
                         id=int(course_id),
                         name=str(course_name),
                         category=str(course_category),
+                        section_code=self._extract_section_code(raw.get("shortname")),
                     )
                 )
         return courses

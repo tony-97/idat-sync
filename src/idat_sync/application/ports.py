@@ -131,8 +131,8 @@ class CourseGateway(Protocol):
 class RecordingGateway(Protocol):  # pylint: disable=too-few-public-methods
     """Port for fetching class recording items for a course."""
 
-    async def fetch_recordings(self, course_name: str) -> list[RecordingContent]:
-        """Return recording items matching ``course_name``."""
+    async def fetch_recordings(self, course: Course) -> list[RecordingContent]:
+        """Return recording items matching ``course``."""
         ...
 
 

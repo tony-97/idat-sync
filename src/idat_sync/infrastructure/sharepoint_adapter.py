@@ -15,8 +15,12 @@ from office365.sharepoint.listitems.collection import ListItem
 from office365.sharepoint.search.result import SearchResult
 
 from idat_sync.domain.content import RecordingContent, SharepointContent
+from idat_sync.domain.course import Course
 from idat_sync.domain.path_utils import safe_path_segment
 from idat_sync.infrastructure.sharepoint_client import SharepointClient
+
+_SEC_TAG_RE = re.compile(r"(?<![0-9A-Za-zÀ-ÿ])SEC:?(\d+)", re.IGNORECASE)
+_SP_STRIPPED_CHARS_RE = re.compile(r'[:"*<>?|\\]+')
 
 
 class SharepointApiAdapter:
@@ -41,30 +45,71 @@ class SharepointApiAdapter:
         self.week_folder_prefix = week_folder_prefix
         self.timezone = ZoneInfo(timezone)
 
-    @staticmethod
-    def _matches_course_name(course_name: str, text: str) -> bool:
-        return bool(
-            re.search(
-                rf"(?<![0-9A-Za-zÀ-ÿ]){re.escape(course_name)}(?![0-9A-Za-zÀ-ÿ])",
-                text,
-            )
-        )
+    @property
+    def _recording_folder_names(self) -> set[str]:
+        return {"grabaciones", "recordings", self.recordings_folder_name.lower()}
 
-    def __find_recordings_site(
-        self, course_name: str, search_result: ClientResult[SearchResult]
-    ) -> str | None:
+    @staticmethod
+    def _matches_token(token: str, text: str) -> bool:
+        if not token:
+            return False
+
+        def _search(candidate: str) -> bool:
+            return bool(
+                re.search(
+                    rf"(?<![0-9A-Za-zÀ-ÿ]){re.escape(candidate)}(?![0-9A-Za-zÀ-ÿ])",
+                    text,
+                    re.IGNORECASE,
+                )
+            )
+
+        if _search(token):
+            return True
+        stripped = " ".join(_SP_STRIPPED_CHARS_RE.sub("", token).split())
+        return bool(stripped and stripped != token and _search(stripped))
+
+    @classmethod
+    def _matches_course(cls, course: Course, text: str) -> bool:
+        if not cls._matches_token(course.title, text):
+            return False
+        category = course.category.strip()
+        if category and not cls._matches_token(category, text):
+            return False
+        section_code = course.section_code.strip()
+        if section_code and (found_secs := _SEC_TAG_RE.findall(text)):
+            return section_code in found_secs
+        return True
+
+    def _is_recordings_row(self, cells: dict[str, str]) -> bool:
+        def _posix_path(url: str) -> pathlib.PurePosixPath:
+            return pathlib.PurePosixPath(
+                urllib.parse.unquote(urlparse(url).path.rstrip("/"))
+            )
+
+        folder_names = self._recording_folder_names
+        if _posix_path(cells.get("ParentLink") or "").name.lower() in folder_names:
+            return True
+        return _posix_path(cells.get("Path") or "").parent.name.lower() in folder_names
+
+    def __find_recordings_sites(
+        self, course: Course, search_result: ClientResult[SearchResult]
+    ) -> list[str]:
+        sites: list[str] = []
+        seen: set[str] = set()
         for row in search_result.value.PrimaryQueryResult.RelevantResults.Table.Rows:
             cells = row.Cells or {}
             title: str = cells.get("Title") or ""
-            parent_link: str = cells.get("ParentLink") or ""
-            site_name: str = cells.get("SiteName") or ""
+            site_name: str = (cells.get("SiteName") or "").rstrip("/")
             if (
-                self._matches_course_name(course_name, title)
-                and parent_link.lower().endswith(self.recordings_folder_name.lower())
+                self._matches_course(course, title)
+                and self._is_recordings_row(cells)
                 and site_name
             ):
-                return site_name
-        return None
+                key = site_name.lower()
+                if key not in seen:
+                    seen.add(key)
+                    sites.append(site_name)
+        return sites
 
     def get_name(self, f: Folder | File, fallback_name: str = "") -> str:
         """Return the resolved filename for a SharePoint Folder or File."""
@@ -153,7 +198,9 @@ class SharepointApiAdapter:
 
         return await self.sp_client.fetch_file_by_id(link, file_id)
 
-    def _to_recording_content(self, file: File) -> RecordingContent | None:
+    def _to_recording_content(
+        self, file: File, site_url: str
+    ) -> RecordingContent | None:
         created = file.time_created
         if (
             not created
@@ -167,32 +214,40 @@ class SharepointApiAdapter:
         week = 1 + (created.date() - self.semester_start).days // 7
         name = safe_path_segment(self.get_name(file))
         last_mod = self.get_last_modified(file)
-        share_url = (
-            f"https://{self.sharepoint_personal_host}/:v:/r"
-            f"{quote(file.server_relative_url)}?csf=1&web=1"
-        )
+        if file.server_relative_url.lower().startswith("/personal/"):
+            share_url = (
+                f"https://{self.sharepoint_personal_host}/:v:/r"
+                f"{quote(file.server_relative_url)}?csf=1&web=1"
+            )
+        else:
+            encoded_id = quote(file.server_relative_url, safe="")
+            base = site_url.rstrip("/")
+            share_url = f"{base}/_layouts/15/stream.aspx?id={encoded_id}"
         rec_path = Path(safe_path_segment(f"{self.week_folder_prefix} {week}")) / name
         return RecordingContent(rec_path, last_mod, share_url)
 
-    async def fetch_recordings(self, course_name: str) -> list[RecordingContent]:
-        """Fetch RecordingContent items for ``course_name`` organized by week."""
-        search_result = await self.sp_client.search_for_recordings(course_name)
-        recording_site = self.__find_recordings_site(course_name, search_result)
-        if not recording_site:
+    async def fetch_recordings(self, course: Course) -> list[RecordingContent]:
+        """Fetch RecordingContent items for ``course`` organized by week."""
+        search_result = await self.sp_client.search_for_recordings(course.name)
+        recording_sites = self.__find_recordings_sites(course, search_result)
+        if not recording_sites:
             return []
-
-        items = await self.sp_client.fetch_document_library_items(recording_site)
 
         def is_course_recording(item: ListItem) -> bool:
             decoded_path = urllib.parse.unquote(item.file.server_relative_url or "")
             return (
                 pathlib.PurePosixPath(decoded_path).parent.name.lower()
-                == self.recordings_folder_name.lower()
-                and self._matches_course_name(course_name, decoded_path)
+                in self._recording_folder_names
+                and self._matches_course(course, decoded_path)
             )
 
-        return [
-            recording
-            for item in filter(is_course_recording, items)
-            if (recording := self._to_recording_content(item.file)) is not None
-        ]
+        recordings: list[RecordingContent] = []
+        for site_url in recording_sites:
+            items = await self.sp_client.fetch_document_library_items(site_url)
+            recordings.extend(
+                recording
+                for item in filter(is_course_recording, items)
+                if (recording := self._to_recording_content(item.file, site_url))
+                is not None
+            )
+        return recordings

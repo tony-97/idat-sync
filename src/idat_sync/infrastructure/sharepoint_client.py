@@ -240,7 +240,7 @@ class SharepointClient:
         return await self._await_query(
             self.search_client.search.query(
                 course_name,
-                row_limit=15,
+                row_limit=50,
             ).execute_query_async()
         )
 

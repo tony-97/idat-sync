@@ -84,10 +84,10 @@ class CourseRepository:
         return resolved_contents
 
     async def get_recordings(
-        self, course_name: str, recordings_folder: str | Path = ""
+        self, course: Course, recordings_folder: str | Path = ""
     ) -> list[RecordingContent]:
-        """Fetch class recordings for ``course_name`` under ``recordings_folder``."""
-        recordings = await self.recording_gateway.fetch_recordings(course_name)
+        """Fetch class recordings for ``course`` under ``recordings_folder``."""
+        recordings = await self.recording_gateway.fetch_recordings(course)
         folder = Path(recordings_folder)
         return [r.in_folder(folder) for r in recordings]
 

@@ -76,7 +76,7 @@ class TestMoodleAdapter(unittest.TestCase):
                 {
                     "id": 10,
                     "fullname": "Software Engineering",
-                    "shortname": "SE",
+                    "shortname": "0281.5680.13802.12SEM-679865",
                     "coursecategory": "IV.01.2026-III",
                 },
                 {"id": 20, "fullname": "", "shortname": "DB101"},
@@ -94,9 +94,11 @@ class TestMoodleAdapter(unittest.TestCase):
         assert courses[0].id == 10
         assert courses[0].name == "Software Engineering"
         assert courses[0].category == "IV.01.2026-III"
+        assert courses[0].section_code == "679865"
         assert courses[1].id == 20
         assert courses[1].name == "DB101"
         assert not courses[1].category
+        assert not courses[1].section_code
         self.mock_client.fetch_assignments.assert_not_called()
         self.mock_client.fetch_course_contents.assert_not_called()
 

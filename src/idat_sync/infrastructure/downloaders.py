@@ -13,6 +13,7 @@ import sys
 import threading
 import urllib.error
 from typing import TYPE_CHECKING, Any, BinaryIO, cast
+from urllib.parse import urlparse
 
 import yt_dlp
 from yt_dlp.utils import DownloadCancelled, DownloadError
@@ -142,17 +143,25 @@ class RecordingDownloader(Downloader[RecordingContent]):
     def __init__(
         self,
         cookies: list[CookieData],
+        sharepoint_host: str,
         sharepoint_personal_host: str,
         rate_limiter: AsyncRateLimiter,
     ) -> None:
-        """Initialize the recording downloader with cookies, host, and limiter."""
+        """Initialize the recording downloader with cookies, hosts, and limiter."""
         self.cookies = self.netscape_cookies_format(cookies)
+        self.sharepoint_host = sharepoint_host.lower()
         self.sharepoint_personal_host = sharepoint_personal_host.lower()
         self.rate_limiter = rate_limiter
 
     def can_handle(self, content: RecordingContent) -> bool:
-        """Return whether ``content`` points to the configured personal host."""
-        return f"{self.sharepoint_personal_host}/:v:" in content.url.lower()
+        """Return whether ``content`` points to a configured SharePoint host."""
+        parsed = urlparse(content.url)
+        hostname = (parsed.hostname or "").lower()
+        path = parsed.path.lower()
+        return hostname in {
+            self.sharepoint_host,
+            self.sharepoint_personal_host,
+        } and ("/:v:" in path or path.endswith("/stream.aspx"))
 
     @staticmethod
     def netscape_cookies_format(cookies: list[CookieData]) -> str:

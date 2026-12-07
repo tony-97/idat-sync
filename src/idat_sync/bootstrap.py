@@ -97,6 +97,7 @@ async def create_sync_service(
             SharepointDownloader(sharepoint_raw_client),
             RecordingDownloader(
                 cookies,
+                sharepoint_host=config.sharepoint_host,
                 sharepoint_personal_host=config.sharepoint_personal_host,
                 rate_limiter=sharepoint_limiter,
             ),

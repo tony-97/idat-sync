@@ -24,6 +24,7 @@ from office365.sharepoint.folders.folder import Folder
 
 from idat_sync.application.ports import CredentialsExpiredError, RemoteServiceError
 from idat_sync.domain.content import RecordingContent, SharepointContent
+from idat_sync.domain.course import Course
 from idat_sync.infrastructure.downloaders import SharepointDownloader
 from idat_sync.infrastructure.rate_limiter import AsyncRateLimiter
 from idat_sync.infrastructure.sharepoint_adapter import SharepointApiAdapter
@@ -41,7 +42,7 @@ def _make_sharepoint_ctx(personal_site_url: str) -> MagicMock:
     return ctx
 
 
-class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
+class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too-many-public-methods
     """Tests for SharepointApiAdapter URL resolution, recordings, and sanitization."""
 
     def setUp(self):
@@ -58,16 +59,22 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
             timezone="America/Lima",
         )
 
-    def _create_mock_search_result(self, course_name: str, site_name: str):
+    @staticmethod
+    def _create_mock_search_rows(*rows: dict[str, str]):
         search_result = MagicMock()
-        row = MagicMock()
-        row.Cells = {
-            "Title": f"Grabaciones - {course_name}",
-            "ParentLink": "https://idat.sharepoint.com/Grabaciones",
-            "SiteName": site_name,
-        }
-        search_result.value.PrimaryQueryResult.RelevantResults.Table.Rows = [row]
+        search_result.value.PrimaryQueryResult.RelevantResults.Table.Rows = [
+            MagicMock(Cells=cells) for cells in rows
+        ]
         return search_result
+
+    def _create_mock_search_result(self, course_name: str, site_name: str):
+        return self._create_mock_search_rows(
+            {
+                "Title": f"Grabaciones - {course_name}",
+                "ParentLink": "https://idat.sharepoint.com/Grabaciones",
+                "SiteName": site_name,
+            }
+        )
 
     def _create_mock_item(
         self,
@@ -104,7 +111,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         )
         self.mock_client.fetch_document_library_items.return_value = [item]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
 
         assert len(recordings) == 1
         rec = recordings[0]
@@ -155,7 +162,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
             valid_item,
         ]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
 
         assert len(recordings) == 1
         rec = recordings[0]
@@ -178,30 +185,64 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         )
 
         course_name = "Algorithms"
-        search_result = MagicMock()
-        row = MagicMock()
-        row.Cells = {
-            "Title": f"Videos - {course_name}",
-            "ParentLink": "https://contoso.sharepoint.com/Videos",
-            "SiteName": "https://contoso.sharepoint.com/sites/Algorithms",
-        }
-        search_result.value.PrimaryQueryResult.RelevantResults.Table.Rows = [row]
-        self.mock_client.search_for_recordings.return_value = search_result
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": f"Videos - {course_name}",
+                    "ParentLink": "https://contoso.sharepoint.com/Videos",
+                    "SiteName": "https://contoso.sharepoint.com/sites/Algorithms",
+                },
+                {
+                    "Title": f"Grabaciones - {course_name}",
+                    "ParentLink": "https://contoso.sharepoint.com/Grabaciones",
+                    "SiteName": "https://contoso.sharepoint.com/sites/AlgorithmsGrab",
+                },
+                {
+                    "Title": f"Recordings - {course_name}",
+                    "ParentLink": "https://contoso.sharepoint.com/Recordings",
+                    "SiteName": "https://contoso.sharepoint.com/sites/AlgorithmsRec",
+                },
+            )
+        )
 
         created_dt = datetime(2025, 9, 29, 14, 30)  # noqa: DTZ001
         rel_url = "/personal/user/Documents/Algorithms/videos/lecture.mp4"
-        item = self._create_mock_item(
-            name="lecture.mp4",
-            relative_url=rel_url,
-            time_created=created_dt,
-            time_last_modified=created_dt,
+        self.mock_client.fetch_document_library_items.side_effect = [
+            [
+                self._create_mock_item(
+                    name="lecture.mp4",
+                    relative_url=rel_url,
+                    time_created=created_dt,
+                    time_last_modified=created_dt,
+                )
+            ],
+            [
+                self._create_mock_item(
+                    name="grab.mp4",
+                    relative_url="/personal/user/Documents/Algorithms/Grabaciones/grab.mp4",
+                    time_created=created_dt,
+                    time_last_modified=created_dt,
+                )
+            ],
+            [
+                self._create_mock_item(
+                    name="rec.mp4",
+                    relative_url="/personal/user/Documents/Algorithms/Recordings/rec.mp4",
+                    time_created=created_dt,
+                    time_last_modified=created_dt,
+                )
+            ],
+        ]
+
+        recordings = await custom_adapter.fetch_recordings(
+            Course(id=1, name=course_name)
         )
-        self.mock_client.fetch_document_library_items.return_value = [item]
 
-        recordings = await custom_adapter.fetch_recordings(course_name)
-
-        assert len(recordings) == 1
-        assert recordings[0].path == Path("Week 2") / "lecture.mp4"
+        assert [r.path for r in recordings] == [
+            Path("Week 2") / "lecture.mp4",
+            Path("Week 2") / "grab.mp4",
+            Path("Week 2") / "rec.mp4",
+        ]
         assert (
             recordings[0].url
             == f"https://contoso-my.sharepoint.com/:v:/r{quote(rel_url)}?csf=1&web=1"
@@ -254,13 +295,365 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
             item_i_encoded,
         ]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
 
         self.mock_client.fetch_document_library_items.assert_awaited_once_with(
             "https://idat628.sharepoint.com/sites/MatI"
         )
         assert len(recordings) == 1
         assert recordings[0].path.name == "mat1.mp4"
+
+    async def test_fetch_recordings_rejects_empty_course_title(self):
+        """Reject all search rows when Course.title is empty or whitespace."""
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": "Algorithms - Grabaciones",
+                    "ParentLink": "https://idat628.sharepoint.com/sites/Alg/Grabaciones",
+                    "SiteName": "https://idat628.sharepoint.com/sites/Alg",
+                }
+            )
+        )
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name="   "))
+        assert recordings == []
+        self.mock_client.fetch_document_library_items.assert_not_awaited()
+
+    async def test_fetch_recordings_matches_folder_variants_and_case_insensitive_course(
+        self,
+    ):
+        """Reject OldRecordings, match Recordings/ and Forms/AllItems.aspx."""
+        course_name = "Matemática I"
+        created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
+
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": "MATEMÁTICA I - OldRecordings",
+                    "ParentLink": "https://idat628.sharepoint.com/sites/Old/OldRecordings",
+                    "SiteName": "https://idat628.sharepoint.com/sites/Old",
+                },
+                {
+                    "Title": "MATEMÁTICA I - Recordings",
+                    "ParentLink": "https://idat628.sharepoint.com/sites/Course/Recordings/",
+                    "SiteName": "https://idat628.sharepoint.com/sites/Course",
+                },
+            )
+        )
+        item_lower = self._create_mock_item(
+            name="rec_lower.mp4",
+            relative_url=(
+                "/personal/u/Documents/matem%C3%A1tica%20i/Recordings/rec_lower.mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.return_value = [item_lower]
+
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
+
+        self.mock_client.fetch_document_library_items.assert_awaited_once_with(
+            "https://idat628.sharepoint.com/sites/Course"
+        )
+        assert [r.path.name for r in recordings] == ["rec_lower.mp4"]
+
+        self.mock_client.fetch_document_library_items.reset_mock()
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": "MATEMÁTICA I_session.mp4",
+                    "ParentLink": (
+                        "https://idat628.sharepoint.com/sites/TeamsCourse/"
+                        "Documentos%20compartidos/Forms/AllItems.aspx"
+                    ),
+                    "Path": (
+                        "https://idat628.sharepoint.com/sites/TeamsCourse/"
+                        "Documentos%20compartidos/General/Recordings/session.mp4"
+                    ),
+                    "SiteName": "https://idat628.sharepoint.com/sites/TeamsCourse",
+                }
+            )
+        )
+        item_upper = self._create_mock_item(
+            name="session.mp4",
+            relative_url=(
+                "/sites/TeamsCourse/Documentos compartidos/General/"
+                "Recordings/MATEMÁTICA I_session.mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.return_value = [item_upper]
+
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
+
+        self.mock_client.fetch_document_library_items.assert_awaited_once_with(
+            "https://idat628.sharepoint.com/sites/TeamsCourse"
+        )
+        assert [r.path.name for r in recordings] == ["session.mp4"]
+
+    async def test_fetch_recordings_aggregates_multiple_sites_and_propagates_errors(
+        self,
+    ):
+        """Aggregate all unique sites, emit stream.aspx for sites, and fail fast."""
+        course_name = "Algorithms"
+        created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
+
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": "Algorithms - Grabaciones",
+                    "ParentLink": "https://contoso-my.sharepoint.com/personal/u/Grabaciones",
+                    "SiteName": "https://contoso-my.sharepoint.com/personal/u",
+                },
+                {
+                    "Title": "Algorithms - Recordings",
+                    "ParentLink": (
+                        "https://contoso.sharepoint.com/sites/Alg/"
+                        "Documentos%20compartidos/General/Recordings/"
+                    ),
+                    "SiteName": "https://contoso.sharepoint.com/sites/Alg/",
+                },
+                {
+                    "Title": "Algorithms - Recordings",
+                    "ParentLink": (
+                        "https://contoso.sharepoint.com/sites/Alg/"
+                        "Documentos%20compartidos/General/Recordings/"
+                    ),
+                    "SiteName": "https://contoso.sharepoint.com/sites/alg",
+                },
+            )
+        )
+
+        personal_rel = "/personal/u/Documents/Algorithms/Grabaciones/rec1.mp4"
+        site_rel = (
+            "/sites/Alg/Documentos compartidos/General/Recordings/Algorithms_rec2.mp4"
+        )
+        item_personal = self._create_mock_item(
+            name="rec1.mp4",
+            relative_url=personal_rel,
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        item_site = self._create_mock_item(
+            name="Algorithms_rec2.mp4",
+            relative_url=site_rel,
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.side_effect = [
+            [item_personal],
+            [item_site],
+        ]
+
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
+
+        assert [
+            call.args[0]
+            for call in self.mock_client.fetch_document_library_items.await_args_list
+        ] == [
+            "https://contoso-my.sharepoint.com/personal/u",
+            "https://contoso.sharepoint.com/sites/Alg",
+        ]
+        assert recordings == [
+            RecordingContent(
+                Path("Semana 1") / "rec1.mp4",
+                int(created_dt.timestamp()),
+                f"https://idat628-my.sharepoint.com/:v:/r"
+                f"{quote(personal_rel)}?csf=1&web=1",
+            ),
+            RecordingContent(
+                Path("Semana 1") / "Algorithms_rec2.mp4",
+                int(created_dt.timestamp()),
+                "https://contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx"
+                f"?id={quote(site_rel, safe='')}",
+            ),
+        ]
+
+        for exc in (
+            RemoteServiceError("site down"),
+            CredentialsExpiredError("expired", service="SharePoint"),
+        ):
+            self.mock_client.fetch_document_library_items.side_effect = [
+                [item_personal],
+                exc,
+            ]
+            with self.assertRaises(type(exc)):
+                await self.adapter.fetch_recordings(Course(id=1, name=course_name))
+
+    async def test_fetch_recordings_matches_reordered_category_and_filters_section_code(
+        self,
+    ):
+        """Match title + reordered category and filter mismatched SEC tags."""
+        course = Course(
+            id=46821,
+            name="IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO",
+            category="IV.01.2026-III",
+            section_code="679865",
+        )
+        created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                        "[SEC:679865|COD:4C001-DSFB.26.00008|GRP:IV.01.2026-III]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628.sharepoint.com/sites/CourseSite/"
+                        "Documentos%20compartidos/General/Recordings"
+                    ),
+                    "SiteName": "https://idat628.sharepoint.com/sites/CourseSite",
+                },
+                {
+                    "Title": (
+                        "IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO "
+                        "[4C001-DSFB.26.00008]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628-my.sharepoint.com/personal/fbinche_idat_pe/"
+                        "Documents/Grabaciones"
+                    ),
+                    "SiteName": (
+                        "https://idat628-my.sharepoint.com/personal/fbinche_idat_pe"
+                    ),
+                },
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                        "[SEC:679865|COD:4C001-DSFB.26.00008|GRP:IV.01.2026-III]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628-my.sharepoint.com/personal/app_teams/"
+                        "Documents/Grabaciones"
+                    ),
+                    "SiteName": "https://idat628-my.sharepoint.com/personal/app_teams",
+                },
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                        "[SEC:679964|COD:4C001-DSFB.26.00007|GRP:IV.01.2026-III]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628.sharepoint.com/sites/OtherSec/"
+                        "Documentos%20compartidos/General/Recordings"
+                    ),
+                    "SiteName": "https://idat628.sharepoint.com/sites/OtherSec",
+                },
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.02.2026-III] "
+                        "[SEC:679866|COD:4C001-DSFB.26.00009|GRP:IV.02.2026-III]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628.sharepoint.com/sites/OtherGroup/"
+                        "Documentos%20compartidos/General/Recordings"
+                    ),
+                    "SiteName": "https://idat628.sharepoint.com/sites/OtherGroup",
+                },
+            )
+        )
+        teams_item = self._create_mock_item(
+            name="teams_rec.mp4",
+            relative_url=(
+                "/sites/CourseSite/Documentos compartidos/General/Recordings/"
+                "2026-09-28_SEC679865_DESARROLLO DE LOS COMPONENTES DEL NEGOCIO "
+                "[IV.01.2026-III] [SEC679865COD4C001].mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        legacy_item = self._create_mock_item(
+            name="fbinche_rec.mp4",
+            relative_url=(
+                "/personal/fbinche_idat_pe/Documents/Grabaciones/"
+                "IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO "
+                "[4C001-DSFB.26.00008].mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        app_teams_ok = self._create_mock_item(
+            name="app_teams_679865.mp4",
+            relative_url=(
+                "/personal/app_teams/Documents/Grabaciones/"
+                "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                "[SEC679865COD4C001].mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        app_teams_other_sec = self._create_mock_item(
+            name="app_teams_679263.mp4",
+            relative_url=(
+                "/personal/app_teams/Documents/Grabaciones/"
+                "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                "[SEC679263COD4C001].mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.side_effect = [
+            [teams_item],
+            [legacy_item],
+            [app_teams_ok, app_teams_other_sec],
+        ]
+
+        recordings = await self.adapter.fetch_recordings(course)
+
+        self.mock_client.search_for_recordings.assert_awaited_once_with(course.name)
+        assert [
+            call.args[0]
+            for call in self.mock_client.fetch_document_library_items.await_args_list
+        ] == [
+            "https://idat628.sharepoint.com/sites/CourseSite",
+            "https://idat628-my.sharepoint.com/personal/fbinche_idat_pe",
+            "https://idat628-my.sharepoint.com/personal/app_teams",
+        ]
+        assert [r.path.name for r in recordings] == [
+            "teams_rec.mp4",
+            "fbinche_rec.mp4",
+            "app_teams_679865.mp4",
+        ]
+
+    async def test_fetch_recordings_matches_titles_with_sharepoint_stripped_colon(self):
+        """Match filenames where SharePoint stripped ':' from the course title."""
+        course = Course(
+            id=46824,
+            name="IV.01.2026-III EFSRT 2: PROYECTO INTEGRACIÓN",
+            category="IV.01.2026-III",
+            section_code="679871",
+        )
+        created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": (
+                        "EFSRT 2: PROYECTO INTEGRACIÓN [IV.01.2026-III] "
+                        "[SEC:679871|COD:4C004]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628.sharepoint.com/sites/Efsrt/"
+                        "Documentos%20compartidos/General/Recordings"
+                    ),
+                    "SiteName": "https://idat628.sharepoint.com/sites/Efsrt",
+                }
+            )
+        )
+        item = self._create_mock_item(
+            name="efsrt_rec.mp4",
+            relative_url=(
+                "/sites/Efsrt/Documentos compartidos/General/Recordings/"
+                "2026-09-30_SEC679871_EFSRT 2 PROYECTO INTEGRACIÓN "
+                "[IV.01.2026-III] [SEC679871COD4C004].mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.return_value = [item]
+
+        recordings = await self.adapter.fetch_recordings(course)
+
+        assert [r.path.name for r in recordings] == ["efsrt_rec.mp4"]
 
     async def test_fetch_recordings_preserves_hash_and_question_mark_in_paths(self):
         """Preserve '#' while stripping '?' from recording paths."""
@@ -284,7 +677,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         )
         self.mock_client.fetch_document_library_items.return_value = [item]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
 
         assert len(recordings) == 1
         assert recordings[0].path.name == "Clase #2.mp4"
@@ -418,7 +811,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
             item_naive,
         ]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
 
         assert len(recordings) == 2
         assert recordings[0].path == Path("Semana 1") / "sunday_night.mp4"
@@ -452,7 +845,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         item.file = real_file
         self.mock_client.fetch_document_library_items.return_value = [item]
 
-        recordings = await self.adapter.fetch_recordings(course_name)
+        recordings = await self.adapter.fetch_recordings(Course(id=1, name=course_name))
         assert recordings == []
 
     @patch(
@@ -776,6 +1169,29 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         mock_sleep.assert_awaited_once()
         assert 0.0 < mock_sleep.call_args.args[0] <= 1.75
 
+    @patch("idat_sync.infrastructure.sharepoint_client.ClientContext")
+    async def test_search_for_recordings_uses_row_limit_50(self, mock_ctx_cls):
+        """Query SharePoint search with row_limit=50 to cover multi-site retention."""
+        mock_ctx = _make_sharepoint_ctx(
+            "https://contoso-my.sharepoint.com/personal/user"
+        )
+        mock_ctx_cls.return_value = mock_ctx
+        client = await SharepointClient.create(
+            cookies=[],
+            sharepoint_personal_host="contoso-my.sharepoint.com",
+            academic_site_url="https://contoso.sharepoint.com/sites/ACAD",
+            rate_limiter=AsyncRateLimiter(0),
+        )
+        expected = MagicMock()
+        mock_ctx.search.query.return_value.execute_query_async = AsyncMock(
+            return_value=expected
+        )
+
+        result = await client.search_for_recordings("Matemática I")
+
+        assert result is expected
+        mock_ctx.search.query.assert_called_once_with("Matemática I", row_limit=50)
+
     async def test_list_url_content_matches_guest_urls_case_insensitively(self):
         """Match SharePoint guest URLs and hosts case-insensitively."""
         custom_adapter = SharepointApiAdapter(
@@ -884,7 +1300,7 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):
         rec_item.file.name = "Sesión: 01/Parte?.mp4"
         self.mock_client.fetch_document_library_items.return_value = [rec_item]
 
-        recs = await self.adapter.fetch_recordings("Algebra")
+        recs = await self.adapter.fetch_recordings(Course(id=1, name="Algebra"))
         assert recs[0].path == Path("Semana 1") / "Sesión 01 Parte.mp4"
 
     async def test_personal_host_can_handle_path_dispatch_and_empty_odata_null_skip(

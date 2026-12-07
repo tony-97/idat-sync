@@ -112,10 +112,12 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         ]
         self.mock_recording_gateway.fetch_recordings.return_value = rec_items
 
+        course = Course(id=1, name="Cloud Computing")
         results = await self.repo.get_recordings(
-            "Cloud Computing", recordings_folder="CloudComputingDir/Grabaciones"
+            course, recordings_folder="CloudComputingDir/Grabaciones"
         )
 
+        self.mock_recording_gateway.fetch_recordings.assert_awaited_once_with(course)
         assert len(results) == 2
         assert results[0].path == Path(
             "CloudComputingDir/Grabaciones/Semana 1/video1.mp4"
@@ -861,6 +863,49 @@ class TestInProgressCourseDetection(unittest.TestCase):
             == set()
         )
         assert get_in_progress_course_ids([]) == set()
+
+    def test_course_title_strips_leading_category_prefix(self):
+        """Derive Course.title without mutating name or stripping partial prefixes."""
+        prefixed = Course(
+            id=1,
+            name="IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO",
+            category="IV.01.2026-III",
+            section_code="679865",
+        )
+        assert prefixed.title == "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO"
+        assert (
+            prefixed.name == "IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO"
+        )
+        assert prefixed.section_code == "679865"
+
+        partial = Course(
+            id=2, name="IV.01.2026-IIIA Algebra", category="IV.01.2026-III"
+        )
+        assert partial.title == "IV.01.2026-IIIA Algebra"
+
+        only_prefix = Course(id=3, name="IV.01.2026-III", category="IV.01.2026-III")
+        assert only_prefix.title == "IV.01.2026-III"
+
+        plain = Course(id=4, name="Matemática I", category="")
+        assert plain.title == "Matemática I"
+        assert not plain.section_code
+
+        assert (
+            Course(
+                id=5,
+                name="iv.01.2026-iii Fundamentos",
+                category="IV.01.2026-III",
+            ).title
+            == "Fundamentos"
+        )
+        assert (
+            Course(
+                id=6,
+                name="iv.01.2026-iii",
+                category="IV.01.2026-III",
+            ).title
+            == "iv.01.2026-iii"
+        )
 
 
 if __name__ == "__main__":

@@ -145,7 +145,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
     async def _consume_recordings(self) -> None:
         try:
             recordings = await self._sync.course_repository.get_recordings(
-                self.course.name, self.recordings_folder
+                self.course, self.recordings_folder
             )
         except RemoteServiceError as exc:
             _logger.exception("Failed fetching recordings for '%s'", self.course.name)

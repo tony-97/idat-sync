@@ -84,7 +84,24 @@ class Course:
     name: str
     sections: list[CourseSection] = field(default_factory=list)
     category: str = ""
+    section_code: str = ""
     assignments: list[Assignment] = field(default_factory=list)
+
+    @property
+    def title(self) -> str:
+        """Return ``name`` without a leading ``category`` prefix, if present."""
+        name = self.name.strip()
+        prefix = self.category.strip()
+        if (
+            prefix
+            and name.lower().startswith(prefix.lower())
+            and len(name) > len(prefix)
+            and name[len(prefix)].isspace()
+        ):
+            rest = name[len(prefix) :].strip()
+            if rest:
+                return rest
+        return name
 
     def has_assignment_modules(self) -> bool:
         """Return whether any section contains an assignment module."""
