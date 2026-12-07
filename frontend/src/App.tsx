@@ -32,26 +32,28 @@ export const App: Component = () => {
   desktopMql.addEventListener("change", onDesktopChange);
   onCleanup(() => desktopMql.removeEventListener("change", onDesktopChange));
 
-  let wasSyncing = false;
-  createEffect(() => {
-    const syncing = appState.is_syncing;
-    if (!wasSyncing && syncing && isDesktop()) {
-      setActivityOpen(true);
-    }
-    wasSyncing = syncing;
-  });
+  createEffect(
+    () => appState.is_syncing,
+    (syncing, wasSyncing) => {
+      if (!wasSyncing && syncing && isDesktop()) {
+        setActivityOpen(true);
+      }
+    },
+  );
 
-  createEffect(() => {
-    const courses = appState.courses;
-    if (courses.length === 0) {
-      setActiveCourseId(null);
-      return;
-    }
-    const cur = activeCourseId();
-    if (cur === null || !courses.some((c) => c.id === cur)) {
-      setActiveCourseId(courses[0].id);
-    }
-  });
+  createEffect(
+    () => {
+      const courses = appState.courses;
+      if (courses.length === 0) return null;
+      const cur = activeCourseId();
+      return cur !== null && courses.some((c) => c.id === cur)
+        ? cur
+        : courses[0].id;
+    },
+    (nextId) => {
+      setActiveCourseId(nextId);
+    },
+  );
 
   const activeCourse = createMemo(
     () =>

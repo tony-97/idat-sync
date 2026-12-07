@@ -140,7 +140,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           </Button>
           <Button
             active={appState.download_recordings}
-            aria-pressed={appState.download_recordings}
+            aria-pressed={appState.download_recordings ? "true" : "false"}
             title={t("recordings.toggleTitle")}
             disabled={appState.is_syncing}
             onClick={() =>

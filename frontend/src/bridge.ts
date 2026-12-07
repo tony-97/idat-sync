@@ -1,4 +1,4 @@
-import { createStore, reconcile } from "solid-js/store";
+import { createStore, reconcile } from "solid-js";
 import type {
   ActivitySnapshot,
   AppState,
@@ -84,7 +84,7 @@ function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
 
 function applyPythonState(raw: Partial<AppState>): void {
   const next = normalizeState(raw);
-  setAppState(reconcile(next, { key: "id" }));
+  setAppState(reconcile(next));
   if (!next.has_active_tasks) {
     setProgressById(reconcile({}));
   }
@@ -92,7 +92,9 @@ function applyPythonState(raw: Partial<AppState>): void {
 
 function applyFileProgress(payload: FileProgressPayload): void {
   if (!payload || !payload.id) return;
-  setProgressById(payload.id, payload);
+  setProgressById((s) => {
+    s[payload.id] = payload;
+  });
 }
 
 async function hydrateFromPython(): Promise<void> {

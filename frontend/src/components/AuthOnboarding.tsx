@@ -1,4 +1,5 @@
-import { Show, createSignal, type Component, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { Show, createSignal, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import { t, tMessage } from "../i18n";
 import { toggleTheme } from "../theme";

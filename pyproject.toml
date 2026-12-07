@@ -1,18 +1,18 @@
 [build-system]
-requires = ["setuptools >= 77.0.3"]
+requires = ["setuptools >= 84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "idat-sync"
 version = "1.0.0"
 dependencies = [
-    "pywebview >= 5.3",
-    "pyobjc-framework-WebKit >= 9.0; sys_platform == 'darwin'",
+    "pywebview >= 6.2.1",
+    "pyobjc-framework-WebKit >= 13.1; sys_platform == 'darwin'",
     "office365-rest-python-client[httpx] >= 3.3.1",
-    "platformdirs >= 2.1",
-    "yt-dlp[default]",
-    "httpx >= 0.27",
-    "tzdata; sys_platform == 'win32'",
+    "platformdirs >= 4.14.9",
+    "yt-dlp[default] >= 2026.12.6",
+    "httpx >= 0.29.0",
+    "tzdata >= 2026.6; sys_platform == 'win32'",
 ]
 authors = [{ name = "Tony Acuña Flores", email = "toanacfl@gmail.com" }]
 description = "Sincroniza automáticamente el material y grabaciones de IDAT (Moodle, SharePoint, OneDrive) a una carpeta local, manteniendo la estructura original de los cursos."
@@ -40,7 +40,7 @@ idat_sync = "idat_sync.main:main"
 "idat_sync.ui" = ["index.html", "icon.png", "icon.ico"]
 
 [dependency-groups]
-dev = ["ruff>=0.8.0", "pylint>=3.3.0", "mypy>=1.14.0"]
+dev = ["ruff>=0.17.6", "pylint>=4.1.5", "mypy>=2.4.1"]
 
 # ==========================================
 # RUFF: MAXIMUM STRICT LINT & FORMAT

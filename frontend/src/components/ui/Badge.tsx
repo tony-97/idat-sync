@@ -1,4 +1,5 @@
-import { splitProps, type Component, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { omit, type Component } from "solid-js";
 
 export type Tone = "accent" | "ok" | "warn" | "info" | "err" | "muted";
 
@@ -25,27 +26,29 @@ interface ToneProps extends JSX.HTMLAttributes<HTMLSpanElement> {
 }
 
 export const Badge: Component<ToneProps> = (props) => {
-  const [local, rest] = splitProps(props, ["tone", "class"]);
-  const cls = () =>
-    [
-      "inline-flex items-center justify-center min-w-[22px] h-5 px-[7px] rounded-full text-[11px] font-bold whitespace-nowrap",
-      BADGE_TONES[local.tone ?? "muted"],
-      local.class,
-    ]
-      .filter(Boolean)
-      .join(" ");
-  return <span class={cls()} {...rest} />;
+  const rest = omit(props, "tone", "class");
+  return (
+    <span
+      class={[
+        "inline-flex items-center justify-center min-w-[22px] h-5 px-[7px] rounded-full text-[11px] font-bold whitespace-nowrap",
+        BADGE_TONES[props.tone ?? "muted"],
+        props.class,
+      ]}
+      {...rest}
+    />
+  );
 };
 
 export const StatusPill: Component<ToneProps> = (props) => {
-  const [local, rest] = splitProps(props, ["tone", "class"]);
-  const cls = () =>
-    [
-      "flex-none text-[11.5px] font-[650] px-[9px] py-[3px] rounded-full inline-flex gap-[5px] items-center",
-      PILL_TONES[local.tone ?? "muted"],
-      local.class,
-    ]
-      .filter(Boolean)
-      .join(" ");
-  return <span class={cls()} {...rest} />;
+  const rest = omit(props, "tone", "class");
+  return (
+    <span
+      class={[
+        "flex-none text-[11.5px] font-[650] px-[9px] py-[3px] rounded-full inline-flex gap-[5px] items-center",
+        PILL_TONES[props.tone ?? "muted"],
+        props.class,
+      ]}
+      {...rest}
+    />
+  );
 };

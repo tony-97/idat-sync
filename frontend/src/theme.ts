@@ -2,12 +2,14 @@ import { createEffect } from "solid-js";
 import { appState, callApi } from "./bridge";
 
 export function useThemeSync(): void {
-  createEffect(() => {
-    const theme = appState.theme;
-    if (theme === "light" || theme === "dark") {
-      document.documentElement.dataset.theme = theme;
-    }
-  });
+  createEffect(
+    () => appState.theme,
+    (theme) => {
+      if (theme === "light" || theme === "dark") {
+        document.documentElement.dataset.theme = theme;
+      }
+    },
+  );
 }
 
 export function toggleTheme(): void {

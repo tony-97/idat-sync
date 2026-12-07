@@ -1,4 +1,5 @@
-import { splitProps, type Component, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { omit, type Component } from "solid-js";
 
 export type ButtonVariant = "default" | "primary" | "danger";
 export type ButtonSize = "md" | "lg" | "icon";
@@ -32,25 +33,20 @@ const ACTIVE_CLASS =
   "border-accent bg-accent-soft text-accent hover:not-disabled:bg-accent-soft hover:not-disabled:brightness-[0.97]";
 
 export const Button: Component<ButtonProps> = (props) => {
-  const [local, rest] = splitProps(props, [
-    "variant",
-    "size",
-    "active",
-    "class",
-    "type",
-  ]);
+  const rest = omit(props, "variant", "size", "active", "class", "type");
 
-  const cls = () =>
-    [
-      BASE,
-      SIZE_CLASSES[local.size ?? "md"],
-      local.active
-        ? ACTIVE_CLASS
-        : VARIANT_CLASSES[local.variant ?? "default"],
-      local.class,
-    ]
-      .filter(Boolean)
-      .join(" ");
-
-  return <button type={local.type ?? "button"} class={cls()} {...rest} />;
+  return (
+    <button
+      type={props.type ?? "button"}
+      class={[
+        BASE,
+        SIZE_CLASSES[props.size ?? "md"],
+        props.active
+          ? ACTIVE_CLASS
+          : VARIANT_CLASSES[props.variant ?? "default"],
+        props.class,
+      ]}
+      {...rest}
+    />
+  );
 };

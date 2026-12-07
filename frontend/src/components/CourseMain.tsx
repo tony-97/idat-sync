@@ -1,4 +1,5 @@
-import { For, Show, createMemo, type Component, type JSX } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { For, Show, createMemo, type Component } from "solid-js";
 import { appState, callApi } from "../bridge";
 import {
   collectFiles,
@@ -86,7 +87,7 @@ const FileRow: Component<{ file: FileNode; flash: boolean; courseBlocked: boolea
       }${canOpen() ? " cursor-pointer" : ""}`}
       data-file-id={props.file.id}
       role={canOpen() ? "button" : undefined}
-      tabIndex={canOpen() ? 0 : undefined}
+      tabindex={canOpen() ? 0 : undefined}
       onClick={() => {
         if (canOpen()) callApi("open_file", props.file.id);
       }}

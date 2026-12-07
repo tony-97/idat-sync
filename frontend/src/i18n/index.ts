@@ -27,18 +27,23 @@ export function detectLocale(): Locale {
 const [locale, setLocaleSignal] = createSignal<Locale>(detectLocale());
 
 export function useLocaleSync(): void {
-  createEffect(() => {
-    const persisted = appState.locale;
-    if (persisted === "en" || persisted === "es") {
-      setLocaleSignal(persisted);
-    }
-  });
+  createEffect(
+    () => appState.locale,
+    (persisted) => {
+      if (persisted === "en" || persisted === "es") {
+        setLocaleSignal(persisted);
+      }
+    },
+  );
 
-  createEffect(() => {
-    if (typeof document !== "undefined") {
-      document.documentElement.lang = locale();
-    }
-  });
+  createEffect(
+    () => locale(),
+    (current) => {
+      if (typeof document !== "undefined") {
+        document.documentElement.lang = current;
+      }
+    },
+  );
 }
 
 export function toggleLocale(): void {

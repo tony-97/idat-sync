@@ -1,4 +1,4 @@
-import { render } from "solid-js/web";
+import { render } from "@solidjs/web";
 import "./styles/global.css";
 import { App } from "./App";
 import { initBridge } from "./bridge";
