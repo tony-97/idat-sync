@@ -50,7 +50,10 @@ def iter_module_imports(py_file: Path) -> list[tuple[int, str]]:
             imports.extend((node.lineno, alias.name) for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
             imports.append((node.lineno, node.module))
-        elif (target := _dynamic_import_target(node)) is not None:
+        elif (
+            isinstance(node, ast.Call)
+            and (target := _dynamic_import_target(node)) is not None
+        ):
             imports.append((node.lineno, target))
     return imports
 

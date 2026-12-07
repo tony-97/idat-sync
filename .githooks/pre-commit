@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+set -eu
+
+if [ -x "./venv/Scripts/python.exe" ]; then
+    PYTHON="./venv/Scripts/python.exe"
+elif [ -x "./venv/bin/python" ]; then
+    PYTHON="./venv/bin/python"
+elif [ -x "./.venv/Scripts/python.exe" ]; then
+    PYTHON="./.venv/Scripts/python.exe"
+elif [ -x "./.venv/bin/python" ]; then
+    PYTHON="./.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+    PYTHON="python3"
+else
+    PYTHON="python"
+fi
+
+staged_all=$(git diff --cached --name-only --diff-filter=ACMR)
+if printf '%s\n' "$staged_all" | grep -qx 'pyproject.toml'; then
+    targets="src tests"
+else
+    targets=$(printf '%s\n' "$staged_all" | grep -E '^(src|tests)/.*\.py$' || true)
+fi
+
+if [ -z "$targets" ]; then
+    exit 0
+fi
+
+# shellcheck disable=SC2086
+"$PYTHON" -m ruff check $targets
+# shellcheck disable=SC2086
+"$PYTHON" -m ruff format --check $targets
+"$PYTHON" -m mypy src tests
+# shellcheck disable=SC2086
+"$PYTHON" -m pylint $targets

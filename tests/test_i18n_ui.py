@@ -1,4 +1,5 @@
 """Tests for UI localization preferences and additive backend UiMessage payloads."""
+# pylint: disable=too-many-lines
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from idat_sync.application.events import (
     CourseSyncStarted,
     TaskDownloadCompleted,
     TaskDownloadFailed,
+    TaskDownloadProgress,
     TaskDownloadStarted,
 )
 from idat_sync.application.exceptions import (
@@ -33,6 +35,7 @@ from idat_sync.application.exceptions import (
 from idat_sync.application.sync_service import IDATSync
 from idat_sync.config import SyncConfig
 from idat_sync.domain.course import Course
+from idat_sync.domain.path_utils import safe_filename
 from idat_sync.domain.sync import ContentSyncState
 from idat_sync.ui import app as app_module
 from idat_sync.ui.course_tree import CourseTree, RowStatus
@@ -65,7 +68,7 @@ class TestPreferences(unittest.TestCase):
     """Test unified Preferences model, auto-creation, repair, and saving."""
 
     def test_defaults_and_supported_themes(self):
-        """Preferences defaults to empty strings, download_recordings=True, and is frozen."""
+        """Preferences defaults to empty values, download_recordings=True, frozen."""
         prefs = Preferences()
         assert not prefs.sync_folder
         assert not prefs.theme
@@ -163,7 +166,7 @@ class TestPreferences(unittest.TestCase):
             assert prefs == Preferences()
 
     def test_load_preferences_repairs_partial_and_legacy_objects(self):
-        """Valid fields stay; legacy 3-key upgrades silently; invalid values heal with warning."""
+        """Keep valid fields, upgrade 3-key legacy silently, heal invalid values."""
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "preferences.json"
             path.write_text(
@@ -173,7 +176,10 @@ class TestPreferences(unittest.TestCase):
             with self.assertNoLogs("idat_sync.ui.preferences", level="WARNING"):
                 prefs = load_preferences(path)
             assert prefs == Preferences(
-                sync_folder="/Cursos", theme="dark", locale="es", download_recordings=True
+                sync_folder="/Cursos",
+                theme="dark",
+                locale="es",
+                download_recordings=True,
             )
             assert json.loads(path.read_text(encoding="utf-8")) == {
                 "sync_folder": "/Cursos",
@@ -354,7 +360,8 @@ class TestLocalePreferences(unittest.TestCase):
                 "locale": "es",
                 "download_recordings": False,
             }
-            assert window.evaluate_js.call_count == 3  # set_locale + set_theme + set_download_recordings
+            # set_locale + set_theme + set_download_recordings
+            assert window.evaluate_js.call_count == 3
 
             reloaded = self._make_app(cfg)
             assert reloaded.locale == "es"
@@ -365,7 +372,7 @@ class TestLocalePreferences(unittest.TestCase):
             assert reloaded.get_state()["download_recordings"] is False
 
     def test_invalid_theme_and_sync_folder_are_ignored(self):
-        """Ignore unsupported themes, blank/non-string sync_folder, and non-bool download_recordings."""
+        """Ignore unsupported themes, blank sync_folder, and non-bool flags."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -387,7 +394,7 @@ class TestLocalePreferences(unittest.TestCase):
             window.evaluate_js.assert_not_called()
 
     def test_write_oserror_logs_warning_and_updates_in_memory(self):
-        """Log warning on write OSError and update locale/theme/download_recordings in memory."""
+        """Log warning on write OSError and update preferences in memory."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -528,7 +535,7 @@ class TestUiErrorMessages(unittest.TestCase):
         assert state["error_msg"] == {"code": "auth_timeout"}
 
 
-class TestSyncFrameMessages(unittest.TestCase):
+class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-public-methods
     """Test additive status_msg and error_msg through public SyncFrame seams."""
 
     def _make_frame(self, tmpdir: str) -> tuple[SyncFrame, MagicMock]:
@@ -832,9 +839,9 @@ class TestSyncFrameMessages(unittest.TestCase):
                     asyncio.run(frame.sync_course(1))
                     assert not sync_calls
                     assert frame.folder_path == str(missing)
-                    assert json.loads(
-                        cfg.preferences_file.read_text(encoding="utf-8")
-                    )["sync_folder"] == str(missing)
+                    assert json.loads(cfg.preferences_file.read_text(encoding="utf-8"))[
+                        "sync_folder"
+                    ] == str(missing)
 
     def test_desktop_sync_fails_fast_on_is_dir_oserror(self):
         """Desktop pre-check catches OSError from Path.is_dir() and fails fast."""
@@ -914,17 +921,12 @@ class TestSyncFrameMessages(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_course_tree_load_and_reset_local_files(self):
-        """load_local_files populates Synced openable rows without polluting activity."""
-        from idat_sync.domain.course import Course
-        from idat_sync.ui.course_tree import CourseTree, RowStatus
-
+        """load_local_files adds Synced openable rows without polluting activity."""
         tree = CourseTree()
         course = Course(id=5, name="Diseño: UI/UX")
         tree.set_courses([course], {5})
 
         with tempfile.TemporaryDirectory() as tmp:
-            from idat_sync.domain.path_utils import safe_filename
-
             root = Path(tmp)
             course_dir = root / safe_filename(course.name)
             file_path = course_dir / "S1" / "syllabus.pdf"
@@ -942,8 +944,8 @@ class TestSyncFrameMessages(unittest.TestCase):
             assert file_row["status"] == RowStatus.SYNCED
             assert tree.resolve_openable_file(file_row["id"]) == file_path
             act = tree.activity_to_dict()
-            assert act["total_pending"] == 0
-            assert act["skipped"] == 0
+            assert not act["total_pending"]
+            assert not act["skipped"]
 
             tree.reset_local_files()
             rows_after = tree.to_dict()
@@ -951,12 +953,10 @@ class TestSyncFrameMessages(unittest.TestCase):
             assert rows_after[0]["status"] == RowStatus.IDLE
             assert tree.resolve_openable_file(file_row["id"]) is None
 
-    def test_sync_frame_local_scan_on_load_and_folder_switch(self):
-        """SyncFrame scans local courses on load and folder change, dropping stale scans."""
-        from idat_sync.domain.course import Course
-        from idat_sync.ui.sync_frame import SyncFrame
+    def test_sync_frame_local_scan_on_load_and_folder_switch(self):  # pylint: disable=too-many-statements
+        """SyncFrame scans local courses on load/switch and drops stale scans."""
 
-        async def exercise():
+        async def exercise():  # pylint: disable=too-many-locals
             with tempfile.TemporaryDirectory() as tmp:
                 root1 = Path(tmp) / "f1"
                 root2 = Path(tmp) / "f2"
@@ -1006,27 +1006,23 @@ class TestSyncFrameMessages(unittest.TestCase):
                 rows = frame.course_tree.to_dict()
                 assert len(rows[0]["children"]) == 1
                 assert rows[0]["children"][0]["name"] == "b.pdf"
-                assert frame.error == ""
+                assert not frame.error
                 await frame.aclose()
 
         asyncio.run(exercise())
 
     def test_course_tree_refresh_merges_and_prunes_without_polluting_activity(self):
-        """start_refresh/add_refreshed_file/finish_refresh merge on_disk files and prune stale remote-only files."""
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.course_tree import CourseTree, RowStatus
-
+        """Refresh methods merge on-disk files and prune stale remote-only files."""
         tree = CourseTree()
         course = Course(id=1, name="Algebra")
         tree.set_courses([course], {1})
-        course_dir = Path("/tmp/Algebra")
+        course_dir = Path("/tmp/Algebra")  # noqa: S108
         on_disk_path = course_dir / "S1" / "local.pdf"
         stale_remote_path = course_dir / "S1" / "stale.pdf"
         new_remote_path = course_dir / "S1" / "new.pdf"
 
         # 1. Load local file
-        tree.load_local_files(Path("/tmp"), {1: [on_disk_path]})
+        tree.load_local_files(Path("/tmp"), {1: [on_disk_path]})  # noqa: S108
 
         # 2. First refresh discovers stale_remote_path as NEW
         tree.start_refresh(1, course_dir)
@@ -1035,7 +1031,7 @@ class TestSyncFrameMessages(unittest.TestCase):
         tree.finish_refresh(1)
         assert tree.to_dict()[0]["status"] == RowStatus.IDLE
 
-        # 3. Second refresh: on_disk_path is OUTDATED, new_remote_path is NEW, stale_remote_path is gone
+        # 3. Second refresh: local is OUTDATED, new is NEW, stale is pruned
         tree.start_refresh(1, course_dir)
         tree.add_refreshed_file(1, on_disk_path, ContentSyncState.OUTDATED)
         tree.add_refreshed_file(1, new_remote_path, ContentSyncState.NEW)
@@ -1047,21 +1043,12 @@ class TestSyncFrameMessages(unittest.TestCase):
         assert set(files.keys()) == {"local.pdf", "new.pdf"}
         assert files["local.pdf"]["status"] == RowStatus.OUTDATED
         assert files["new.pdf"]["status"] == RowStatus.NEW
-        assert tree.activity_to_dict()["total_pending"] == 0
+        assert not tree.activity_to_dict()["total_pending"]
 
-    def test_sync_frame_refresh_course_concurrent_and_mutually_exclusive(self):
-        """SyncFrame.refresh_course runs concurrently across courses and gates can_sync."""
-        from idat_sync.application.events import (
-            CourseDiscoveryCompleted,
-            CourseFileDiscovered,
-            CourseRefreshCompleted,
-            CourseRefreshStarted,
-        )
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.sync_frame import SyncFrame
+    def test_sync_frame_refresh_course_concurrent_and_mutually_exclusive(self):  # pylint: disable=too-many-statements
+        """SyncFrame.refresh_course runs concurrently and gates can_sync."""
 
-        async def exercise():
+        async def exercise():  # pylint: disable=too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 c1 = Course(id=1, name="Algebra")
                 c2 = Course(id=2, name="Calculo")
@@ -1076,7 +1063,9 @@ class TestSyncFrameMessages(unittest.TestCase):
                     if course.id == 1:
                         entered.set()
                         await gate.wait()
-                    yield CourseFileDiscovered(course, cdir / "a.pdf", ContentSyncState.NEW)
+                    yield CourseFileDiscovered(
+                        course, cdir / "a.pdf", ContentSyncState.NEW
+                    )
                     yield CourseDiscoveryCompleted(course, 0, 1)
                     yield CourseRefreshCompleted(course)
 
@@ -1104,7 +1093,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                     await asyncio.wait_for(entered.wait(), timeout=2.0)
                     assert frame.can_sync is False
                     assert frame.has_active_tasks is True
-                    # Duplicate refresh on course 1 is ignored, course 2 runs concurrently
+                    # Duplicate refresh on course 1 ignored; course 2 runs concurrently
                     await frame.refresh_course(1)
                     await frame.refresh_course(2)
                     assert set(fetch_calls) == {1, 2}
@@ -1117,16 +1106,11 @@ class TestSyncFrameMessages(unittest.TestCase):
         asyncio.run(exercise())
 
     def test_course_tree_resolve_downloadable_file_and_activity_isolation(self):
-        """resolve_downloadable_file, _activity_file_paths, and course Completed transition."""
-        from idat_sync.application.events import TaskDownloadCompleted, TaskDownloadStarted
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.course_tree import CourseTree, RowStatus
-
+        """Verify resolve_downloadable_file, activity isolation, and completion."""
         tree = CourseTree()
         course = Course(id=1, name="Algebra")
         tree.set_courses([course], {1})
-        cdir = Path("/tmp/Algebra")
+        cdir = Path("/tmp/Algebra")  # noqa: S108
         p1 = cdir / "S1" / "a.pdf"
         p2 = cdir / "S1" / "b.pdf"
 
@@ -1155,16 +1139,7 @@ class TestSyncFrameMessages(unittest.TestCase):
         assert tree.to_dict()[0]["status"] == RowStatus.COMPLETED
 
     def test_sync_frame_download_item_concurrent_and_error_isolation(self):
-        """SyncFrame.download_item runs concurrently, isolates row errors, and exposes state in to_dict()."""
-        from idat_sync.application.events import (
-            TaskDownloadCompleted,
-            TaskDownloadFailed,
-            TaskDownloadStarted,
-        )
-        from idat_sync.application.exceptions import RemoteServiceError
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.sync_frame import SyncFrame
+        """download_item runs concurrently, isolates errors, and exposes state."""
 
         async def exercise():
             with tempfile.TemporaryDirectory() as tmp:
@@ -1207,7 +1182,9 @@ class TestSyncFrameMessages(unittest.TestCase):
                     frame.course_tree.finish_refresh(1)
                     files = {
                         f["name"]: f["id"]
-                        for f in frame.course_tree.to_dict()[0]["children"][0]["children"]
+                        for f in frame.course_tree.to_dict()[0]["children"][0][
+                            "children"
+                        ]
                     }
                     state = frame.to_dict()
                     assert state["can_download"] is True
@@ -1219,21 +1196,17 @@ class TestSyncFrameMessages(unittest.TestCase):
                         frame.download_item(files["a.pdf"]),
                         frame.download_item(files["b.pdf"]),
                     )
-                    assert frame.error == ""
+                    assert not frame.error
                 await frame.aclose()
 
         asyncio.run(exercise())
 
     def test_course_tree_reset_local_files_empty_refresh_and_on_disk_completion(self):
-        """reset_local_files keeps IDLE courses out of SYNCING; empty refresh ends SYNCED."""
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.course_tree import CourseTree, RowStatus
-
+        """reset_local_files keeps IDLE out of SYNCING; empty refresh ends SYNCED."""
         tree = CourseTree()
         course = Course(id=1, name="Algebra")
         tree.set_courses([course], {1})
-        cdir = Path("/tmp/Algebra")
+        cdir = Path("/tmp/Algebra")  # noqa: S108
         p1 = cdir / "a.pdf"
         p2 = cdir / "b.pdf"
 
@@ -1258,23 +1231,10 @@ class TestSyncFrameMessages(unittest.TestCase):
         names = {f["name"] for f in tree.to_dict()[0]["children"]}
         assert names == {"a.pdf", "b.pdf"}
 
-    def test_sync_frame_concurrency_matrix_progress_and_error_formatting(self):
-        """Bulk Sync on Course A allows Refresh/Download on Course B; progress uses push_progress."""
-        from idat_sync.application.events import (
-            CourseRefreshCompleted,
-            CourseRefreshStarted,
-            CourseSyncCompleted,
-            CourseSyncStarted,
-            TaskDownloadCompleted,
-            TaskDownloadProgress,
-            TaskDownloadStarted,
-        )
-        from idat_sync.application.ports import FileSystemError, RemoteServiceError
-        from idat_sync.domain.course import Course
-        from idat_sync.domain.sync import ContentSyncState
-        from idat_sync.ui.sync_frame import SyncFrame
+    def test_sync_frame_concurrency_matrix_progress_and_error_formatting(self):  # noqa: PLR0915  # pylint: disable=too-many-statements
+        """Bulk Sync on A allows Refresh/Download on B; progress uses push_progress."""
 
-        async def exercise():
+        async def exercise():  # noqa: PLR0915  # pylint: disable=too-many-locals,too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 c1 = Course(id=1, name="Algebra", category="2026-I")
                 c2 = Course(id=2, name="Calculo", category="2026-I")
@@ -1332,10 +1292,10 @@ class TestSyncFrameMessages(unittest.TestCase):
                 ):
                     await frame.load_idat_sync(MagicMock())
                     # FileSystemError during local scan is silently ignored
-                    assert frame.error == ""
+                    assert not frame.error
                     assert frame.in_progress_ids == {1, 2}
 
-                    # Pre-populate Course B file to test download_item during Course A bulk sync
+                    # Pre-populate Course B to test download_item during Course A sync
                     frame.course_tree.start_refresh(2, c2_dir)
                     frame.course_tree.add_refreshed_file(2, p2, ContentSyncState.NEW)
                     frame.course_tree.finish_refresh(2)
@@ -1347,7 +1307,7 @@ class TestSyncFrameMessages(unittest.TestCase):
 
                     # Course A refresh blocked; Course B download & refresh allowed
                     await frame.refresh_course(1)
-                    assert refreshed == []
+                    assert not refreshed
                     await frame.download_item(p2_id)
                     app.push_progress.assert_called_once()
                     await frame.refresh_course(2)
@@ -1366,12 +1326,8 @@ class TestSyncFrameMessages(unittest.TestCase):
 
         asyncio.run(exercise())
 
-    def test_sync_frame_credentials_expired_global_abort_and_aclose(self):
-        """CredentialsExpiredError cancels sibling tasks and sets formatted error; aclose cancels all."""
-        from idat_sync.application.events import CourseRefreshStarted
-        from idat_sync.application.ports import CredentialsExpiredError
-        from idat_sync.domain.course import Course
-        from idat_sync.ui.sync_frame import SyncFrame
+    def test_sync_frame_credentials_expired_global_abort_and_aclose(self):  # pylint: disable=too-many-statements
+        """CredentialsExpiredError cancels sibling tasks and sets formatted error."""
 
         async def exercise():
             with tempfile.TemporaryDirectory() as tmp:
@@ -1532,7 +1488,7 @@ class TestSyncFrameMessages(unittest.TestCase):
 
                     c1_release.set()
                     await t1
-                    assert frame.status == ""
+                    assert not frame.status
                     assert frame.status_msg is None
                 await frame.aclose()
 
@@ -1540,16 +1496,16 @@ class TestSyncFrameMessages(unittest.TestCase):
 
 
 class TestCourseTreeDownloadRecordings(unittest.TestCase):
-    """Test CourseTree unqueued recording handling and post-sync manual download completion."""
+    """Test CourseTree unqueued recordings and post-sync manual downloads."""
 
-    def test_unqueued_recordings_excluded_from_progress_and_queued_and_safe_post_sync(
+    def test_unqueued_recordings_excluded_from_progress_and_queued_and_safe_post_sync(  # pylint: disable=too-many-locals,too-many-statements
         self,
     ):
-        """Unqueued New/Outdated files stay downloadable without inflating progress or Activity.queued."""
+        """Unqueued files stay downloadable without inflating progress or queued."""
         tree = CourseTree()
         c1 = Course(id=1, name="Algebra")
         tree.set_courses([c1], {1})
-        cdir = Path("/tmp/Algebra")
+        cdir = Path("/tmp/Algebra")  # noqa: S108
         tree.reset_for_sync([1])
         tree.start_course(1, cdir)
 
@@ -1581,7 +1537,7 @@ class TestCourseTreeDownloadRecordings(unittest.TestCase):
         rec_new_id = "file:1:Grabaciones/c2.mp4"
         assert tree.resolve_downloadable_file(rec_new_id) == (1, rec_new)
 
-        # Post-sync manual download transitions downloading -> finished without corrupting course
+        # Post-sync download moves downloading -> finished without corrupting course
         tree.set_file_status(rec_new, RowStatus.DOWNLOADING)
         downloading_names = [i["name"] for i in tree.activity_to_dict()["downloading"]]
         assert downloading_names == ["c2.mp4"]
@@ -1596,12 +1552,12 @@ class TestCourseTreeDownloadRecordings(unittest.TestCase):
 
 
 class TestSyncFrameDownloadRecordings(unittest.TestCase):
-    """Test SyncFrame snapshotting, event.queued forwarding, and post-sync recording downloads."""
+    """Test SyncFrame download_recordings snapshotting and queued forwarding."""
 
-    def test_sync_frame_snapshots_download_recordings_and_forwards_queued(self):
-        """do_sync and sync_course snapshot app.download_recordings, forward queued, and support post-sync download_item."""
+    def test_sync_frame_snapshots_download_recordings_and_forwards_queued(self):  # noqa: PLR0915  # pylint: disable=too-many-statements
+        """Snapshot download_recordings, forward queued, and allow manual download."""
 
-        async def exercise():
+        async def exercise():  # noqa: PLR0915  # pylint: disable=too-many-locals,too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 c1 = Course(id=1, name="Algebra")
                 cdir = Path(tmp) / "Algebra"
@@ -1614,7 +1570,9 @@ class TestSyncFrameDownloadRecordings(unittest.TestCase):
                 dl_started = asyncio.Event()
                 dl_gate = asyncio.Event()
 
-                async def fake_sync_courses(_root, courses, *, download_recordings=True):
+                async def fake_sync_courses(
+                    _root, courses, *, download_recordings=True
+                ):
                     seen_flags.append(download_recordings)
                     c = courses[0]
                     yield CourseSyncStarted(c, cdir)

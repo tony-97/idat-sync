@@ -63,10 +63,13 @@ def _make_lazy_assignments_loader(
 ) -> Callable[[], Awaitable[Assignments]]:
     task: asyncio.Task[Assignments] | None = None
 
+    async def _fetch() -> Assignments:
+        return await get_assignments()
+
     async def _load() -> Assignments:
         nonlocal task
         if task is None:
-            task = asyncio.create_task(get_assignments())
+            task = asyncio.create_task(_fetch())
         try:
             return await task
         except BaseException:
@@ -400,15 +403,12 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         )
         runner = asyncio.create_task(run.run())
         try:
-            cred_error: CredentialsExpiredError | None = None
             try:
                 while (event := await run.event_queue.get()) is not None:
                     yield _emit(event)
                 await runner
             except* CredentialsExpiredError as eg:
-                cred_error = _first_credentials_expired(eg)
-            if cred_error is not None:
-                raise cred_error
+                raise _first_credentials_expired(eg) or eg from None
         finally:
             if not runner.done():
                 runner.cancel()

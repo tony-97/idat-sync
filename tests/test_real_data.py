@@ -7,16 +7,18 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import urlparse
 
 from idat_sync.application.course_repository import CourseRepository
 from idat_sync.application.ports import (
     AuthenticationError,
+    Credentials,
     RecordingGateway,
     RemoteServiceError,
 )
-from idat_sync.config import load_config
+from idat_sync.config import SyncConfig, load_config
 from idat_sync.domain.content import (
     Content,
     MoodleContent,
@@ -293,6 +295,9 @@ class TestDeveloperScriptsAndGitignore(unittest.IsolatedAsyncioTestCase):
 class TestRealCourseContentsFixture(unittest.IsolatedAsyncioTestCase):
     """Tests exercising adapters and repository against real course JSON fixture."""
 
+    raw_data: list[dict[str, Any]]
+    config: SyncConfig
+
     @classmethod
     def setUpClass(cls):
         """Load the real courses JSON fixture and config once per class."""
@@ -443,6 +448,10 @@ class TestRealCourseContentsFixture(unittest.IsolatedAsyncioTestCase):
 )
 class TestLiveCredentialsIntegration(unittest.IsolatedAsyncioTestCase):
     """Live integration tests using local session.json and course fixture."""
+
+    config: SyncConfig
+    credentials: Credentials | None
+    raw_data: list[dict[str, Any]]
 
     @classmethod
     def setUpClass(cls):

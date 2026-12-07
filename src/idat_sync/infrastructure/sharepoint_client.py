@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 
 _EntityT = TypeVar("_EntityT", File, Folder)
 _ResultT = TypeVar("_ResultT")
+_TRANSPORT_ERRORS: tuple[type[BaseException], ...] = (
+    httpx.HTTPError,
+    *TRANSIENT_TRANSPORT_EXCEPTIONS,
+)
 
 
 class SharepointClient:
@@ -207,7 +211,7 @@ class SharepointClient:
                 service="SharePoint",
                 status_code=status_code,
             ) from exc
-        except (httpx.HTTPError, *TRANSIENT_TRANSPORT_EXCEPTIONS) as exc:
+        except _TRANSPORT_ERRORS as exc:
             raise RemoteServiceError(
                 f"SharePoint request failed: {exc}",
                 service="SharePoint",

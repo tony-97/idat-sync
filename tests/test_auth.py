@@ -915,7 +915,7 @@ class TestSyncFrame(unittest.TestCase):
             config = SyncConfig(session_file=Path(tmpdir) / "session.json")
             creds: Credentials = {
                 "token": "tok",
-                "sharepoint_storage_state": {"cookies": [], "origins": []},
+                "sharepoint_storage_state": {"cookies": []},
             }
             frame = SyncFrame(master, credentials=creds, config=config)  # type: ignore[arg-type]
             frame.course_tree.set_courses(
@@ -977,12 +977,12 @@ class TestSyncFrame(unittest.TestCase):
             creds_file = Path(tmpdir) / "session.json"
             creds_file.write_text('{"token": "tok"}', encoding="utf-8")
             config = SyncConfig(
-            session_file=creds_file,
-            preferences_file=Path(tmpdir) / "preferences.json",
-        )
+                session_file=creds_file,
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
             creds: Credentials = {
                 "token": "tok",
-                "sharepoint_storage_state": {"cookies": [], "origins": []},
+                "sharepoint_storage_state": {"cookies": []},
             }
 
             past_course = Course(
@@ -1138,7 +1138,9 @@ class TestSyncFrame(unittest.TestCase):
                     past_course.sections = [CourseSection(id=2, name="Kept")]
                     mock_sync.sync_courses.side_effect = fake_sync_courses
                     await frame.do_sync()
-                    mock_sync.sync_courses.assert_called_with(tmpdir, [current_course], download_recordings=True)  # pylint: disable=no-member
+                    mock_sync.sync_courses.assert_called_with(  # pylint: disable=no-member
+                        tmpdir, [current_course], download_recordings=True
+                    )
                     assert len(past_course.sections) == 1
                     assert mock_factory.call_count == 2
 
@@ -1476,13 +1478,13 @@ class TestSyncFrame(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmpdir:
                 creds_path = Path(tmpdir) / "credentials.json"
                 cfg = SyncConfig(
-                session_file=creds_path,
-                preferences_file=Path(tmpdir) / "preferences.json",
-            )
+                    session_file=creds_path,
+                    preferences_file=Path(tmpdir) / "preferences.json",
+                )
                 mock_window = MagicMock()
                 real_auth = AuthService(
-                    moodle_auth=FakeMoodleTokenPort("tok"),
-                    sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),
+                    moodle_auth=FakeMoodleTokenPort("tok"),  # type: ignore[arg-type]
+                    sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),  # type: ignore[arg-type]
                     credential_store=JsonCredentialStore(credentials_file=creds_path),
                 )
                 with patch(
@@ -1519,12 +1521,12 @@ class TestSyncFrame(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmpdir:
                 creds_path = Path(tmpdir) / "credentials.json"
                 cfg = SyncConfig(
-                session_file=creds_path,
-                preferences_file=Path(tmpdir) / "preferences.json",
-            )
+                    session_file=creds_path,
+                    preferences_file=Path(tmpdir) / "preferences.json",
+                )
                 real_auth = AuthService(
-                    moodle_auth=FakeMoodleTokenPort("tok"),
-                    sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),
+                    moodle_auth=FakeMoodleTokenPort("tok"),  # type: ignore[arg-type]
+                    sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),  # type: ignore[arg-type]
                     credential_store=JsonCredentialStore(credentials_file=creds_path),
                 )
                 with patch(
@@ -1629,9 +1631,7 @@ class TestSyncFrame(unittest.TestCase):
                 app = app_module.MainApp(config=config)
                 with (
                     patch.dict(sys.modules, {"webview": fake_webview}),
-                    patch.object(
-                        app_module, "is_android", return_value=is_android_val
-                    ),
+                    patch.object(app_module, "is_android", return_value=is_android_val),
                     patch.object(app_module.sys, "platform", platform_val),
                 ):
                     app.run()

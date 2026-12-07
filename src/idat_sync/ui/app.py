@@ -95,7 +95,7 @@ def load_ui_html(theme: ThemeSetting = "") -> str:
     return html
 
 
-class _JsApi:
+class _JsApi:  # pylint: disable=too-many-public-methods
     """JavaScript bridge exposing MainApp and active frame actions to pywebview."""
 
     def __init__(self, app: MainApp) -> None:

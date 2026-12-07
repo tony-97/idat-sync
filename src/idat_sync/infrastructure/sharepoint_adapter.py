@@ -167,9 +167,9 @@ class SharepointApiAdapter:
                 if not self._is_empty_entity(file):
                     result = [self.__file_to_content(file, filename, last_modified)]
         else:
-            file = await self.fetch_file_from_direct_link(url)
-            if not self._is_empty_entity(file):
-                result = [self.__file_to_content(file, filename, last_modified)]
+            direct_file = await self.fetch_file_from_direct_link(url)
+            if direct_file is not None and not self._is_empty_entity(direct_file):
+                result = [self.__file_to_content(direct_file, filename, last_modified)]
         return result
 
     async def fetch_folder_contents(self, folder: Folder) -> list[SharepointContent]:

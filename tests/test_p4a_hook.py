@@ -323,7 +323,7 @@ class TestPrunePybundle(unittest.TestCase):
 
     def test_missing_runtime_anchor_raises_and_preserves_original(self) -> None:
         """Raise RuntimeError without overwriting original when anchor is missing."""
-        entries = {
+        entries: dict[str, bytes | None] = {
             f"{SITE_PACKAGES}/office365/sharepoint/__init__.pyc": b"x",
             f"{SITE_PACKAGES}/yt_dlp/extractor/sharepoint.pyc": b"x",
         }
@@ -389,8 +389,7 @@ class TestBeforeApkAssemble(unittest.TestCase):
             assert len(providers) == 1
             ns = "{http://schemas.android.com/apk/res/android}"
             assert (
-                providers[0].attrib[f"{ns}name"]
-                == "androidx.core.content.FileProvider"
+                providers[0].attrib[f"{ns}name"] == "androidx.core.content.FileProvider"
             )
             assert (
                 providers[0].attrib[f"{ns}authorities"]
@@ -441,9 +440,7 @@ def _collect_extractor_imports(spec: importlib.machinery.ModuleSpec) -> list[str
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             found.extend(
-                alias.name
-                for alias in node.names
-                if _is_extractor_name(alias.name)
+                alias.name for alias in node.names if _is_extractor_name(alias.name)
             )
         elif isinstance(node, ast.ImportFrom):
             if node.level:
@@ -607,9 +604,7 @@ class TestLiveDependencyContract(unittest.TestCase):
         ]
         assert imported
         disallowed = [
-            name
-            for name in imported
-            if not p4a_hook.is_allowed_office365_module(name)
+            name for name in imported if not p4a_hook.is_allowed_office365_module(name)
         ]
         assert disallowed == []
 

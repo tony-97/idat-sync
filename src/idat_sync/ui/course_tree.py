@@ -260,7 +260,7 @@ class _CourseNode:  # pylint: disable=too-many-instance-attributes
         }
 
 
-class CourseTree:
+class CourseTree:  # pylint: disable=too-many-public-methods
     """Pure-Python tree tracking course selection, nested folders, and progress."""
 
     def __init__(self) -> None:
@@ -439,10 +439,7 @@ class CourseTree:
             file_node.dl.percent = 100
             file_node.dl.speed_bps = None
             if (node := self._nodes.get(course_id)) is not None:
-                if (
-                    node.progress is not None
-                    and node.status in _ACTIVE_COURSE_STATUSES
-                ):
+                if node.progress is not None and node.status in _ACTIVE_COURSE_STATUSES:
                     node.progress.done += 1
                     node.status, node.progress_text = self._format_progress(node)
                 elif node.status not in _ACTIVE_COURSE_STATUSES:
@@ -514,8 +511,7 @@ class CourseTree:
                 }
             )
         elif (
-            file_node.status in {RowStatus.NEW, RowStatus.OUTDATED}
-            and file_node.queued
+            file_node.status in {RowStatus.NEW, RowStatus.OUTDATED} and file_node.queued
         ):
             buckets["queued"].append({**base, "status": str(file_node.status)})
         elif file_node.status is RowStatus.COMPLETED:
@@ -681,9 +677,7 @@ class CourseTree:
         node.file_paths.add(path)
         self._file_to_course[path] = (course_id, file_node)
 
-    def finish_refresh(
-        self, course_id: int, error: UiText | None = None
-    ) -> None:
+    def finish_refresh(self, course_id: int, error: UiText | None = None) -> None:
         """Finalize a course refresh, pruning unseen remote-only files."""
         node = self._nodes.get(course_id)
         seen = self._refresh_seen.pop(course_id, set())

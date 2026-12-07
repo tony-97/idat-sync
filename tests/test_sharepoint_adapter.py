@@ -305,15 +305,14 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):  # pylint: disabl
 
     async def test_fetch_recordings_rejects_empty_course_title(self):
         """Reject all search rows when Course.title is empty or whitespace."""
-        self.mock_client.search_for_recordings.return_value = (
-            self._create_mock_search_rows(
-                {
-                    "Title": "Algorithms - Grabaciones",
-                    "ParentLink": "https://idat628.sharepoint.com/sites/Alg/Grabaciones",
-                    "SiteName": "https://idat628.sharepoint.com/sites/Alg",
-                }
-            )
+        rows = self._create_mock_search_rows(
+            {
+                "Title": "Algorithms - Grabaciones",
+                "ParentLink": "https://idat628.sharepoint.com/sites/Alg/Grabaciones",
+                "SiteName": "https://idat628.sharepoint.com/sites/Alg",
+            }
         )
+        self.mock_client.search_for_recordings.return_value = rows
         recordings = await self.adapter.fetch_recordings(Course(id=1, name="   "))
         assert recordings == []
         self.mock_client.fetch_document_library_items.assert_not_awaited()
@@ -325,20 +324,19 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):  # pylint: disabl
         course_name = "Matemática I"
         created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
 
-        self.mock_client.search_for_recordings.return_value = (
-            self._create_mock_search_rows(
-                {
-                    "Title": "MATEMÁTICA I - OldRecordings",
-                    "ParentLink": "https://idat628.sharepoint.com/sites/Old/OldRecordings",
-                    "SiteName": "https://idat628.sharepoint.com/sites/Old",
-                },
-                {
-                    "Title": "MATEMÁTICA I - Recordings",
-                    "ParentLink": "https://idat628.sharepoint.com/sites/Course/Recordings/",
-                    "SiteName": "https://idat628.sharepoint.com/sites/Course",
-                },
-            )
+        rows = self._create_mock_search_rows(
+            {
+                "Title": "MATEMÁTICA I - OldRecordings",
+                "ParentLink": "https://idat628.sharepoint.com/sites/Old/OldRecordings",
+                "SiteName": "https://idat628.sharepoint.com/sites/Old",
+            },
+            {
+                "Title": "MATEMÁTICA I - Recordings",
+                "ParentLink": "https://idat628.sharepoint.com/sites/Course/Recordings/",
+                "SiteName": "https://idat628.sharepoint.com/sites/Course",
+            },
         )
+        self.mock_client.search_for_recordings.return_value = rows
         item_lower = self._create_mock_item(
             name="rec_lower.mp4",
             relative_url=(
@@ -398,31 +396,30 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):  # pylint: disabl
         course_name = "Algorithms"
         created_dt = datetime(2025, 9, 22, 10, 0)  # noqa: DTZ001
 
-        self.mock_client.search_for_recordings.return_value = (
-            self._create_mock_search_rows(
-                {
-                    "Title": "Algorithms - Grabaciones",
-                    "ParentLink": "https://contoso-my.sharepoint.com/personal/u/Grabaciones",
-                    "SiteName": "https://contoso-my.sharepoint.com/personal/u",
-                },
-                {
-                    "Title": "Algorithms - Recordings",
-                    "ParentLink": (
-                        "https://contoso.sharepoint.com/sites/Alg/"
-                        "Documentos%20compartidos/General/Recordings/"
-                    ),
-                    "SiteName": "https://contoso.sharepoint.com/sites/Alg/",
-                },
-                {
-                    "Title": "Algorithms - Recordings",
-                    "ParentLink": (
-                        "https://contoso.sharepoint.com/sites/Alg/"
-                        "Documentos%20compartidos/General/Recordings/"
-                    ),
-                    "SiteName": "https://contoso.sharepoint.com/sites/alg",
-                },
-            )
+        rows = self._create_mock_search_rows(
+            {
+                "Title": "Algorithms - Grabaciones",
+                "ParentLink": "https://contoso-my.sharepoint.com/personal/u/Grabaciones",
+                "SiteName": "https://contoso-my.sharepoint.com/personal/u",
+            },
+            {
+                "Title": "Algorithms - Recordings",
+                "ParentLink": (
+                    "https://contoso.sharepoint.com/sites/Alg/"
+                    "Documentos%20compartidos/General/Recordings/"
+                ),
+                "SiteName": "https://contoso.sharepoint.com/sites/Alg/",
+            },
+            {
+                "Title": "Algorithms - Recordings",
+                "ParentLink": (
+                    "https://contoso.sharepoint.com/sites/Alg/"
+                    "Documentos%20compartidos/General/Recordings/"
+                ),
+                "SiteName": "https://contoso.sharepoint.com/sites/alg",
+            },
         )
+        self.mock_client.search_for_recordings.return_value = rows
 
         personal_rel = "/personal/u/Documents/Algorithms/Grabaciones/rec1.mp4"
         site_rel = (

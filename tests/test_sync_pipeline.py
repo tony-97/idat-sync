@@ -450,8 +450,11 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 """Handle YouTube URLs."""
                 return "youtube.com" in content.url
 
-            async def download(self, content: RecordingContent) -> None:  # pylint: disable=arguments-differ
+            async def download(
+                self, content: RecordingContent, on_progress=None
+            ) -> None:
                 """Record downloaded content."""
+                _ = on_progress
                 downloaded.append(content)
 
         yt_downloader = YoutubeRecordingDownloader()
@@ -1806,7 +1809,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             with self.assertRaisesRegex(TypeError, "progress_listener"):
                 sync.sync_course(c_lazy, course_dir, progress_listener=None)  # type: ignore[call-arg]  # pylint: disable=unexpected-keyword-arg
 
-    def test_sync_events_contract_log_sync_event_and_ports_cleanup(self):  # pylint: disable=too-many-locals
+    def test_sync_events_contract_log_sync_event_and_ports_cleanup(self):  # pylint: disable=too-many-locals,too-many-statements
         """Verify SyncEvent immutability and log_sync_event log levels."""
         assert not hasattr(ports, "SyncProgressPort")
         assert hasattr(events_mod, "SyncEvent")
@@ -1904,7 +1907,10 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert any("Course 'Algebra': 1 synced, 1 pending." in msg for msg in cm.output)
         assert any("Refreshing course 'Algebra'..." in msg for msg in cm.output)
         assert any("Refreshed course 'Algebra'." in msg for msg in cm.output)
-        assert any("Failed refreshing course 'Algebra': refresh boom" in msg for msg in cm.output)
+        assert any(
+            "Failed refreshing course 'Algebra': refresh boom" in msg
+            for msg in cm.output
+        )
 
     async def test_bootstrap_configure_logging_and_event_logging(self):
         """Configure logger handlers idempotently and avoid legacy publish attrs."""
@@ -3106,21 +3112,23 @@ class TestCourseAssignments(unittest.TestCase):
                 result = await sync.scan_local_courses(root, [course])
                 assert result == {7: [file_a]}
                 fs.scan_mtimes.assert_called_once_with(course_dir)
-                assert fs.ensure_dir.call_count == 0
+                assert not fs.ensure_dir.call_count
 
         asyncio.run(run())
 
-    def test_fetch_course_contents_emits_refresh_events_and_caches_tasks_without_downloading(self):
-        """fetch_course_contents discovers sections/assignments, logs events, and caches pending tasks."""
+    def test_fetch_course_contents_emits_refresh_events_and_caches_tasks(  # pylint: disable=too-many-statements
+        self,
+    ):
+        """fetch_course_contents discovers, logs events, and caches pending tasks."""
 
         class _FakeUrlStrategy(UrlContentStrategy):
             def can_handle(self, url: str) -> bool:
                 return url.startswith("https://")
 
             async def list_url_content(
-                self, url: str, filename: str, timemodified: int
+                self, url: str, filename: str, last_modified: int
             ):
-                return [MoodleContent(Path(filename), timemodified, url)]
+                return [MoodleContent(Path(filename), last_modified, url)]
 
         class _FakeMoodleDownloader(Downloader[MoodleContent]):
             content_type = MoodleContent
@@ -3131,10 +3139,11 @@ class TestCourseAssignments(unittest.TestCase):
             def can_handle(self, content: object) -> bool:
                 return isinstance(content, MoodleContent)
 
-            async def download(self, content: MoodleContent, *, on_progress=None) -> None:
+            async def download(self, content: MoodleContent, on_progress=None) -> None:
+                _ = on_progress
                 self.downloaded.append(content.path)
 
-        async def run():
+        async def run():  # pylint: disable=too-many-locals,too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 course = Course(id=1, name="Algebra")
@@ -3148,8 +3157,12 @@ class TestCourseAssignments(unittest.TestCase):
                                 id=100,
                                 name="Slides",
                                 contents=[
-                                    ModuleContent("new.pdf", "https://moodle/new.pdf", 200),
-                                    ModuleContent("old.pdf", "https://moodle/old.pdf", 100),
+                                    ModuleContent(
+                                        "new.pdf", "https://moodle/new.pdf", 200
+                                    ),
+                                    ModuleContent(
+                                        "old.pdf", "https://moodle/old.pdf", 100
+                                    ),
                                 ],
                             ),
                             CourseModule(id=101, name="Tarea 1", is_assignment=True),
@@ -3194,18 +3207,22 @@ class TestCourseAssignments(unittest.TestCase):
                 )
 
                 with self.assertLogs("idat_sync", level="DEBUG") as logs:
-                    events = [ev async for ev in sync.fetch_course_contents(root, course)]
+                    events = [
+                        ev async for ev in sync.fetch_course_contents(root, course)
+                    ]
 
                 assert events[0] == events_mod.CourseRefreshStarted(course, course_dir)
-                assert any(isinstance(e, events_mod.CourseFileDiscovered) for e in events)
+                assert any(
+                    isinstance(e, events_mod.CourseFileDiscovered) for e in events
+                )
                 assert any(
                     e == events_mod.CourseDiscoveryCompleted(course, 1, 2)
                     for e in events
                 )
                 assert events[-1] == events_mod.CourseRefreshCompleted(course)
                 assert any("Refreshing course" in line for line in logs.output)
-                assert fs.ensure_dir.call_count == 0
-                assert dl.downloaded == []
+                assert not fs.ensure_dir.call_count
+                assert not dl.downloaded
                 assert sync.has_cached_task(new_path) is True
                 assert sync.has_cached_task(hw_path) is True
                 assert sync.has_cached_task(synced_path) is False
@@ -3223,17 +3240,19 @@ class TestCourseAssignments(unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_download_item_serializes_same_group_and_runs_different_groups_concurrently(self):
-        """download_item ensures parent dir, logs events, serializes same group, and parallelizes different groups."""
+    def test_download_item_serializes_group_and_parallelizes_across_groups(  # pylint: disable=too-many-statements
+        self,
+    ):
+        """download_item ensures dir, logs, and respects group concurrency."""
 
         class _FakeUrlStrategy(UrlContentStrategy):
             def can_handle(self, url: str) -> bool:
                 return url.startswith("https://")
 
             async def list_url_content(
-                self, url: str, filename: str, timemodified: int
+                self, url: str, filename: str, last_modified: int
             ):
-                return [MoodleContent(Path(filename), timemodified, url)]
+                return [MoodleContent(Path(filename), last_modified, url)]
 
         class _GatedDownloader(Downloader[MoodleContent]):
             content_type = MoodleContent
@@ -3250,7 +3269,8 @@ class TestCourseAssignments(unittest.TestCase):
                     self.prefix
                 )
 
-            async def download(self, content: MoodleContent, *, on_progress=None) -> None:
+            async def download(self, content: MoodleContent, on_progress=None) -> None:
+                _ = content
                 self.active += 1
                 self.max_active = max(self.max_active, self.active)
                 self.started.set()
@@ -3263,7 +3283,7 @@ class TestCourseAssignments(unittest.TestCase):
                 finally:
                     self.active -= 1
 
-        async def run():
+        async def run():  # pylint: disable=too-many-locals,too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 course = Course(id=1, name="Algebra")
@@ -3277,9 +3297,15 @@ class TestCourseAssignments(unittest.TestCase):
                                 id=100,
                                 name="Files",
                                 contents=[
-                                    ModuleContent("a1.pdf", "https://group-a/1.pdf", 200),
-                                    ModuleContent("a2.pdf", "https://group-a/2.pdf", 200),
-                                    ModuleContent("b1.pdf", "https://group-b/1.pdf", 200),
+                                    ModuleContent(
+                                        "a1.pdf", "https://group-a/1.pdf", 200
+                                    ),
+                                    ModuleContent(
+                                        "a2.pdf", "https://group-a/2.pdf", 200
+                                    ),
+                                    ModuleContent(
+                                        "b1.pdf", "https://group-b/1.pdf", 200
+                                    ),
                                 ],
                             )
                         ],
@@ -3319,7 +3345,7 @@ class TestCourseAssignments(unittest.TestCase):
                     t_b1 = asyncio.create_task(_collect(p_b1))
                     await asyncio.wait_for(dl_a.started.wait(), timeout=2.0)
                     await asyncio.wait_for(dl_b.started.wait(), timeout=2.0)
-                    # Group A and Group B run concurrently; Group A never overlaps itself
+                    # Group A and B run concurrently; Group A never overlaps itself
                     assert dl_a.active == 1
                     assert dl_b.active == 1
                     dl_a.release.set()
@@ -3328,7 +3354,9 @@ class TestCourseAssignments(unittest.TestCase):
 
                 assert dl_a.max_active == 1
                 assert ev_a1[0] == events_mod.TaskDownloadStarted(p_a1)
-                assert any(isinstance(e, events_mod.TaskDownloadProgress) for e in ev_a1)
+                assert any(
+                    isinstance(e, events_mod.TaskDownloadProgress) for e in ev_a1
+                )
                 assert ev_a1[-1] == events_mod.TaskDownloadCompleted(p_a1)
                 assert ev_a2[-1] == events_mod.TaskDownloadCompleted(p_a2)
                 assert ev_b1[-1] == events_mod.TaskDownloadCompleted(p_b1)
@@ -3340,19 +3368,22 @@ class TestCourseAssignments(unittest.TestCase):
 
         asyncio.run(run())
 
+
 class TestDownloadRecordingsToggle(unittest.TestCase):
     """Tests for download_recordings toggle in IDATSync."""
 
     @staticmethod
-    def _build_fixture(root: Path, *, recordings_error: Exception | None = None):
+    def _build_fixture(  # pylint: disable=too-many-locals
+        root: Path, *, recordings_error: Exception | None = None
+    ):
         class _FakeUrlStrategy(UrlContentStrategy):
             def can_handle(self, url: str) -> bool:
                 return url.startswith("https://")
 
             async def list_url_content(
-                self, url: str, filename: str, timemodified: int
+                self, url: str, filename: str, last_modified: int
             ):
-                return [MoodleContent(Path(filename), timemodified, url)]
+                return [MoodleContent(Path(filename), last_modified, url)]
 
         class _FakeDownloader(Downloader):
             def __init__(self, content_cls: type) -> None:
@@ -3362,7 +3393,8 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
             def can_handle(self, content: object) -> bool:
                 return isinstance(content, self.content_type)
 
-            async def download(self, content, *, on_progress=None) -> None:
+            async def download(self, content, on_progress=None) -> None:
+                _ = on_progress
                 self.downloaded.append(content.path)
 
         course = Course(id=1, name="Algebra")
@@ -3378,7 +3410,9 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
                         name="Slides",
                         contents=[
                             ModuleContent("notes.pdf", "https://moodle/notes.pdf", 200),
-                            ModuleContent("syllabus.pdf", "https://moodle/syllabus.pdf", 100),
+                            ModuleContent(
+                                "syllabus.pdf", "https://moodle/syllabus.pdf", 100
+                            ),
                         ],
                     )
                 ],
@@ -3415,9 +3449,7 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
         moodle_dl = _FakeDownloader(MoodleContent)
         rec_dl = _FakeDownloader(RecordingContent)
         sync = IDATSync(
-            course_repository=CourseRepository(
-                course_gw, rec_gw, [_FakeUrlStrategy()]
-            ),
+            course_repository=CourseRepository(course_gw, rec_gw, [_FakeUrlStrategy()]),
             download_manager=DownloadManager([moodle_dl, rec_dl], fs),
             downloader_groups=[[moodle_dl], [rec_dl]],
             file_system=fs,
@@ -3426,7 +3458,7 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
         return sync, course, course_dir, recordings_dir, paths, fs, moodle_dl, rec_dl
 
     def test_sync_course_skips_recording_downloads_and_caches_for_manual_download(self):
-        """sync_course(download_recordings=False) discovers, caches, and supports manual download_item."""
+        """sync_course(download_recordings=False) caches recordings for manual use."""
 
         async def run():
             with tempfile.TemporaryDirectory() as tmp:
@@ -3441,34 +3473,50 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
                 ]
                 fs.ensure_dir.assert_any_call(rec_dir)
                 assert moodle_dl.downloaded == [paths["moodle_new"]]
-                assert rec_dl.downloaded == []
+                assert not rec_dl.downloaded
 
                 discovered = {
                     e.path: e
                     for e in events
                     if isinstance(e, events_mod.CourseFileDiscovered)
                 }
-                assert discovered[paths["moodle_new"]] == events_mod.CourseFileDiscovered(
+                assert discovered[
+                    paths["moodle_new"]
+                ] == events_mod.CourseFileDiscovered(
                     course, paths["moodle_new"], ContentSyncState.NEW, queued=True
                 )
-                assert discovered[paths["moodle_synced"]] == events_mod.CourseFileDiscovered(
-                    course, paths["moodle_synced"], ContentSyncState.SYNCED, queued=False
+                assert discovered[
+                    paths["moodle_synced"]
+                ] == events_mod.CourseFileDiscovered(
+                    course,
+                    paths["moodle_synced"],
+                    ContentSyncState.SYNCED,
+                    queued=False,
                 )
-                assert discovered[paths["rec_synced"]] == events_mod.CourseFileDiscovered(
+                assert discovered[
+                    paths["rec_synced"]
+                ] == events_mod.CourseFileDiscovered(
                     course, paths["rec_synced"], ContentSyncState.SYNCED, queued=False
                 )
                 assert discovered[paths["rec_new"]] == events_mod.CourseFileDiscovered(
                     course, paths["rec_new"], ContentSyncState.NEW, queued=False
                 )
-                assert discovered[paths["rec_outdated"]] == events_mod.CourseFileDiscovered(
-                    course, paths["rec_outdated"], ContentSyncState.OUTDATED, queued=False
+                assert discovered[
+                    paths["rec_outdated"]
+                ] == events_mod.CourseFileDiscovered(
+                    course,
+                    paths["rec_outdated"],
+                    ContentSyncState.OUTDATED,
+                    queued=False,
                 )
                 assert events_mod.CourseDiscoveryCompleted(course, 2, 3) in events
                 assert sync.has_cached_task(paths["rec_new"]) is True
                 assert sync.has_cached_task(paths["rec_outdated"]) is True
 
                 dl_events = [ev async for ev in sync.download_item(paths["rec_new"])]
-                assert dl_events[-1] == events_mod.TaskDownloadCompleted(paths["rec_new"])
+                assert dl_events[-1] == events_mod.TaskDownloadCompleted(
+                    paths["rec_new"]
+                )
                 assert rec_dl.downloaded == [paths["rec_new"]]
 
         asyncio.run(run())
@@ -3489,7 +3537,7 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
                     )
                 ]
                 assert moodle_dl.downloaded == [paths["moodle_new"]]
-                assert rec_dl.downloaded == []
+                assert not rec_dl.downloaded
                 assert any(
                     isinstance(e, events_mod.CourseFileDiscovered)
                     and e.path == paths["rec_new"]
@@ -3506,9 +3554,7 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 sync, course, *_ = self._build_fixture(root)
-                events = [
-                    ev async for ev in sync.fetch_course_contents(root, course)
-                ]
+                events = [ev async for ev in sync.fetch_course_contents(root, course)]
                 discovered = [
                     e for e in events if isinstance(e, events_mod.CourseFileDiscovered)
                 ]
@@ -3518,7 +3564,7 @@ class TestDownloadRecordingsToggle(unittest.TestCase):
         asyncio.run(run())
 
     def test_recording_discovery_error_preserved_when_download_recordings_false(self):
-        """RemoteServiceError on recording discovery still propagates when download_recordings=False."""
+        """RemoteServiceError on recording discovery propagates when skipped."""
 
         async def run():
             with tempfile.TemporaryDirectory() as tmp:

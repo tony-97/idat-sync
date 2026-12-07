@@ -40,7 +40,7 @@ idat_sync = "idat_sync.main:main"
 "idat_sync.ui" = ["index.html", "icon.png", "icon.ico"]
 
 [dependency-groups]
-dev = ["ruff>=0.8.0", "pylint>=3.3.0"]
+dev = ["ruff>=0.8.0", "pylint>=3.3.0", "mypy>=1.14.0"]
 
 # ==========================================
 # RUFF: MAXIMUM STRICT LINT & FORMAT
@@ -121,3 +121,13 @@ disable = [
     "locally-disabled",
     "broad-exception-caught", # Matches Ruff BLE001 exclusion
 ]
+
+# ==========================================
+# MYPY: STATIC TYPE CHECKING
+# ==========================================
+[tool.mypy]
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = ["yt_dlp", "yt_dlp.*"]
+ignore_missing_imports = true

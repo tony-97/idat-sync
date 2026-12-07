@@ -21,7 +21,7 @@ from idat_sync.application.exceptions import (
 from idat_sync.domain.content import Content
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Mapping
+    from collections.abc import Awaitable, Mapping, Sequence
     from pathlib import Path
 
     from idat_sync.domain.content import RecordingContent
@@ -145,7 +145,7 @@ class UrlContentStrategy(Protocol):
 
     async def list_url_content(
         self, url: str, filename: str, last_modified: int
-    ) -> list[Content]:
+    ) -> Sequence[Content]:
         """Resolve ``url`` into concrete Content items."""
         ...
 

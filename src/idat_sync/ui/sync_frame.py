@@ -284,10 +284,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             return
         if not await self._check_desktop_sync_folder(self.folder_path):
             return
-        if (
-            course_id in self._refresh_tasks
-            or course_id in self._bulk_sync_course_ids
-        ):
+        if course_id in self._refresh_tasks or course_id in self._bulk_sync_course_ids:
             return
         task = asyncio.create_task(self._run_refresh_course(course))
         self._refresh_tasks[course_id] = task
@@ -333,17 +330,16 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
                             )
                     case CourseFileDiscovered(path=path, state=state):
                         self.course_tree.add_refreshed_file(course.id, path, state)
-                    case CourseRefreshCompleted(error=None):
-                        self.course_tree.finish_refresh(course.id)
                     case CourseRefreshCompleted(error=err):
-                        err_text = format_ui_error_pair(err)
-                        self.course_tree.finish_refresh(course.id, error=err_text)
-                        self._set_error(self._with_log_hint(err_text))
+                        if err is None:
+                            self.course_tree.finish_refresh(course.id)
+                        else:
+                            err_text = format_ui_error_pair(err)
+                            self.course_tree.finish_refresh(course.id, error=err_text)
+                            self._set_error(self._with_log_hint(err_text))
                 self._notify()
         except CredentialsExpiredError as exc:
-            self.course_tree.finish_refresh(
-                course.id, error=format_ui_error_pair(exc)
-            )
+            self.course_tree.finish_refresh(course.id, error=format_ui_error_pair(exc))
             self._abort_on_auth_expired(exc)
         except IDATSyncError as exc:
             err_text = format_ui_error_pair(exc)
@@ -363,10 +359,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         if resolved is None:
             return
         course_id, path = resolved
-        if (
-            course_id in self._bulk_sync_course_ids
-            or course_id in self._refresh_tasks
-        ):
+        if course_id in self._bulk_sync_course_ids or course_id in self._refresh_tasks:
             return
         if self.idat_sync is None or not self.idat_sync.has_cached_task(path):
             return

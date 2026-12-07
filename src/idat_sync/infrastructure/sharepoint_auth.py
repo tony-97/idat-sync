@@ -376,9 +376,9 @@ class AndroidWebViewDriver:
         self._current_url = ""
 
     @staticmethod
-    def _run_on_ui_thread(func: Callable[[], object]) -> object:
+    def _run_on_ui_thread[T](func: Callable[[], T]) -> T:
         runnable_mod = importlib.import_module("android.runnable")
-        done: Future[object] = Future()
+        done: Future[T] = Future()
 
         def _wrapped() -> None:
             try:
@@ -389,7 +389,7 @@ class AndroidWebViewDriver:
         runnable_mod.run_on_ui_thread(_wrapped)()
         return done.result(timeout=_TIMEOUT_S)
 
-    def _create_webview_on_ui(self) -> object:
+    def _create_webview_on_ui(self) -> Any:  # noqa: ANN401
         jnius = importlib.import_module("jnius")
         autoclass = jnius.autoclass
         activity = autoclass("org.kivy.android.PythonActivity").mActivity
@@ -456,7 +456,7 @@ class AndroidWebViewDriver:
         def _eval() -> None:
             jnius = importlib.import_module("jnius")
 
-            class _Callback(jnius.PythonJavaClass):  # pylint: disable=too-few-public-methods
+            class _Callback(jnius.PythonJavaClass):  # type: ignore[name-defined]  # pylint: disable=too-few-public-methods
                 __javainterfaces__: ClassVar[list[str]] = [
                     "android/webkit/ValueCallback"
                 ]

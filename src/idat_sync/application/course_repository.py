@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing
 from pathlib import Path
 
@@ -63,13 +63,13 @@ class CourseRepository:
         ):
             subfolder = self._safe_subfolder(content.filepath)
             try:
-                resolved_contents = (
+                resolved_contents = list(
                     await strategy.list_url_content(
                         content.fileurl,
                         content.filename,
                         content.timemodified,
                     )
-                    or []
+                    or ()
                 )
             except RemoteServiceError as exc:
                 _logger.warning(
@@ -148,7 +148,7 @@ class CourseRepository:
 
     async def _stream_plan(
         self, course: Course, course_dir: Path | str, *, assignments_only: bool
-    ) -> AsyncIterator[Content]:
+    ) -> AsyncGenerator[Content]:
         inline_items, jobs = self._collect_stream_plan(
             course, course_dir, assignments_only=assignments_only
         )
