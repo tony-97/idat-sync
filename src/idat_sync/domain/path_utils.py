@@ -35,7 +35,7 @@ def _sanitize_segment(
     s: str,
     *,
     replacement: str = " ",
-    max_len: int = 100,
+    max_len: int = 240,
     ascii_only: bool = True,
     preserve_extension: bool = False,
 ) -> str:
@@ -69,14 +69,14 @@ def _sanitize_segment(
     return s
 
 
-def safe_filename(s: str, replacement: str = " ", max_len: int = 100) -> str:
+def safe_filename(s: str, replacement: str = " ", max_len: int = 240) -> str:
     """Sanitize ``s`` into an ASCII-only filename safe across platforms."""
     return _sanitize_segment(
         s, replacement=replacement, max_len=max_len, ascii_only=True
     )
 
 
-def safe_path_segment(s: str, replacement: str = " ", max_len: int = 100) -> str:
+def safe_path_segment(s: str, replacement: str = " ", max_len: int = 240) -> str:
     """Sanitize ``s`` into a Unicode-preserving path segment with extension."""
     return _sanitize_segment(
         s,
@@ -87,7 +87,7 @@ def safe_path_segment(s: str, replacement: str = " ", max_len: int = 100) -> str
     )
 
 
-def safe_suffixed_segment(prefix: str, suffix: str, *, max_len: int = 100) -> str:
+def safe_suffixed_segment(prefix: str, suffix: str, *, max_len: int = 240) -> str:
     """Sanitize ``prefix + suffix`` within ``max_len`` without truncating ``suffix``."""
     budget = max(1, max_len - len(suffix))
     bounded = safe_path_segment(prefix, max_len=budget) if prefix else ""

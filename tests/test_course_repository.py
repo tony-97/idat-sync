@@ -372,7 +372,7 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         self,
     ):
         """Keep module ID suffix intact even when module name exceeds max_len."""
-        prefix = "M" * 95
+        prefix = "M" * 235
         course = Course(
             id=1,
             name="C1",
@@ -417,8 +417,8 @@ class TestCourseRepository(unittest.IsolatedAsyncioTestCase):
         by_part = {item.path.parts[-2]: item for item in items}
         mod_seg_1 = by_part["Parte 1"].path.parts[2]
         mod_seg_2 = by_part["Parte 2"].path.parts[2]
-        assert len(mod_seg_1) <= 100
-        assert len(mod_seg_2) <= 100
+        assert len(mod_seg_1) <= 240
+        assert len(mod_seg_2) <= 240
         assert mod_seg_1.endswith("-[1001]")
         assert mod_seg_2.endswith("-[1002]")
         assert mod_seg_1 != mod_seg_2

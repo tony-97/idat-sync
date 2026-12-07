@@ -2250,7 +2250,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         self,
     ):
         """Overlap discovery with downloads, disambiguate paths, and keep FIFO order."""
-        long_name = f"{'L' * 96}.pdf"
+        long_name = f"{'L' * 236}.pdf"
         release_recordings = asyncio.Event()
 
         class TrackingDownloader(Downloader[MoodleContent]):
@@ -2321,8 +2321,8 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                             id=4,
                             name="Mod",
                             contents=[
-                                ModuleContent("1." + "x" * 98, "http://a/9", 85),
-                                ModuleContent("1." + "x" * 98, "http://a/10", 86),
+                                ModuleContent("1." + "x" * 238, "http://a/9", 85),
+                                ModuleContent("1." + "x" * 238, "http://a/10", 86),
                             ],
                         ),
                         CourseModule(id=5, name="Tarea", is_assignment=True),
@@ -2397,15 +2397,15 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert len(discovered_paths) == 10
         assert len({p.as_posix().casefold() for p in discovered_paths}) == 10
         for p in discovered_paths:
-            assert len(p.name) <= 100
+            assert len(p.name) <= 240
             assert events.index(
                 CourseFileDiscovered(course, p, ContentSyncState.NEW)
             ) < events.index(TaskDownloadStarted(p))
         assert Path("Course/Sec/Mod-[1]/Parte 1/guia.pdf") in discovered_paths
         assert Path("Course/Sec/Mod-[1]/parte 1/guia (2).pdf") in discovered_paths
         assert Path("Course/Sec/Mod-[1]/Parte 1/guia (3).pdf") in discovered_paths
-        assert Path(f"Course/Sec/Mod-[3]/{'L' * 92} (2).pdf") in discovered_paths
-        assert Path(f"Course/Sec/Mod-[4]/1.{'x' * 94} (2)") in discovered_paths
+        assert Path(f"Course/Sec/Mod-[3]/{'L' * 232} (2).pdf") in discovered_paths
+        assert Path(f"Course/Sec/Mod-[4]/1.{'x' * 234} (2)") in discovered_paths
         assert Path("Course/Sec/Tarea-[5]/enunciado.pdf") in discovered_paths
         assert Path("Course/Grabaciones/Semana 1/video (2).mp4") in discovered_paths
         assert CourseDiscoveryCompleted(course, 0, 10) in events
@@ -2834,19 +2834,19 @@ class TestPathDisambiguator(unittest.TestCase):
             Path("Course/Sec/Mod-[1]/Parte 1/guia.pdf")
         ) == Path("Course/Sec/Mod-[1]/Parte 1/guia (3).pdf")
 
-        long_name = f"{'L' * 96}.pdf"
+        long_name = f"{'L' * 236}.pdf"
         assert disambiguator.disambiguate(Path(f"Course/Sec/{long_name}")) == Path(
             f"Course/Sec/{long_name}"
         )
         second_long = disambiguator.disambiguate(Path(f"Course/Sec/{long_name}"))
-        assert second_long == Path(f"Course/Sec/{'L' * 92} (2).pdf")
-        assert len(second_long.name) <= 100
+        assert second_long == Path(f"Course/Sec/{'L' * 232} (2).pdf")
+        assert len(second_long.name) <= 240
 
-        early_dot = Path("Course/Sec") / ("1." + "x" * 98)
+        early_dot = Path("Course/Sec") / ("1." + "x" * 238)
         assert disambiguator.disambiguate(early_dot) == early_dot
         second_early_dot = disambiguator.disambiguate(early_dot)
-        assert second_early_dot == Path("Course/Sec") / ("1." + "x" * 94 + " (2)")
-        assert len(second_early_dot.name) <= 100
+        assert second_early_dot == Path("Course/Sec") / ("1." + "x" * 234 + " (2)")
+        assert len(second_early_dot.name) <= 240
 
         path_utils_file = (
             Path(__file__).resolve().parent.parent
