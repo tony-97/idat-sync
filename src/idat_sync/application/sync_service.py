@@ -89,6 +89,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         *,
         load_assignments: Callable[[], Awaitable[Assignments]],
         download: bool = True,
+        download_recordings: bool = True,
     ) -> None:
         self._sync = sync
         self.course = course
@@ -98,13 +99,14 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         self.errors = errors
         self._load_assignments = load_assignments
         self.download = download
+        self.download_recordings = download_recordings
         self.channel = TaskChannel(sync.downloader_groups)
         self.event_queue: asyncio.Queue[SyncEvent | None] = asyncio.Queue()
         self._disambiguator = PathDisambiguator()
         self._synced_count = 0
         self._pending_count = 0
 
-    def _on_item(self, item: Content) -> None:
+    def _on_item(self, item: Content, *, enqueue: bool = True) -> None:
         new_path = self._disambiguator.disambiguate(item.path)
         if new_path != item.path:
             item = replace(item, path=new_path)
@@ -112,11 +114,14 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         if task is None:
             return
         state = self._sync.download_manager.classify_content(item, self.local_mtimes)
-        self.event_queue.put_nowait(CourseFileDiscovered(self.course, item.path, state))
+        should_enqueue = state is not ContentSyncState.SYNCED and enqueue
+        self.event_queue.put_nowait(
+            CourseFileDiscovered(self.course, item.path, state, queued=should_enqueue)
+        )
         if state is not ContentSyncState.SYNCED:
             self._pending_count += 1
             self._sync.cache_task(item.path, task)
-            if self.download:
+            if should_enqueue:
                 self.channel.enqueue(task)
         else:
             self._synced_count += 1
@@ -125,7 +130,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         async for item in self._sync.course_repository.stream_course_content(
             self.course, self.course_path
         ):
-            self._on_item(item)
+            self._on_item(item, enqueue=self.download)
 
     async def _consume_assignments(self) -> None:
         if not self.course.has_assignment_modules():
@@ -140,7 +145,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
         async for item in self._sync.course_repository.stream_course_assignments(
             self.course, self.course_path
         ):
-            self._on_item(item)
+            self._on_item(item, enqueue=self.download)
 
     async def _consume_recordings(self) -> None:
         try:
@@ -152,7 +157,7 @@ class _CourseStreamRun:  # pylint: disable=too-few-public-methods,too-many-insta
             self.errors.append(exc)
             return
         for recording in recordings:
-            self._on_item(recording)
+            self._on_item(recording, enqueue=self.download and self.download_recordings)
 
     async def _discover(self) -> None:
         try:
@@ -381,6 +386,7 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         load_assignments: Callable[[], Awaitable[Assignments]],
         *,
         download: bool = True,
+        download_recordings: bool = True,
     ) -> AsyncIterator[SyncEvent]:
         run = _CourseStreamRun(
             self,
@@ -390,6 +396,7 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
             errors,
             load_assignments=load_assignments,
             download=download,
+            download_recordings=download_recordings,
         )
         runner = asyncio.create_task(run.run())
         try:
@@ -414,6 +421,7 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         course_dir: str | Path,
         *,
         load_assignments: Callable[[], Awaitable[Assignments]],
+        download_recordings: bool = True,
     ) -> AsyncIterator[SyncEvent]:
         course_path = Path(course_dir)
         recordings_folder = course_path / self.recordings_folder_name
@@ -430,7 +438,12 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
             local_mtimes = self.file_system.scan_mtimes(course_path)
 
             async for event in self._stream_course(
-                course, course_path, local_mtimes, errors, load_assignments
+                course,
+                course_path,
+                local_mtimes,
+                errors,
+                load_assignments,
+                download_recordings=download_recordings,
             ):
                 yield event
         except IDATSyncError as exc:
@@ -443,11 +456,16 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         self,
         course: Course,
         course_dir: str | Path,
+        *,
+        download_recordings: bool = True,
     ) -> AsyncIterator[SyncEvent]:
         """Synchronize a single ``course`` into ``course_dir``, yielding SyncEvents."""
         loader = _make_lazy_assignments_loader(self.course_repository.get_assignments)
         async for event in self._sync_course(
-            course, course_dir, load_assignments=loader
+            course,
+            course_dir,
+            load_assignments=loader,
+            download_recordings=download_recordings,
         ):
             yield event
 
@@ -455,6 +473,8 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         self,
         root_folder: str | Path,
         courses: Sequence[Course],
+        *,
+        download_recordings: bool = True,
     ) -> AsyncIterator[SyncEvent]:
         """Synchronize all ``courses`` under ``root_folder``, yielding SyncEvents."""
         root_path = Path(root_folder)
@@ -465,7 +485,10 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
             course_dir = root_path / safe_filename(course.name)
             try:
                 async for event in self._sync_course(
-                    course, course_dir, load_assignments=load_assignments
+                    course,
+                    course_dir,
+                    load_assignments=load_assignments,
+                    download_recordings=download_recordings,
                 ):
                     yield event
             except CredentialsExpiredError:

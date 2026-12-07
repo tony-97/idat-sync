@@ -1782,7 +1782,9 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             assert events[0] == CourseSyncStarted(c_lazy, course_dir)
             assert events[-1] == CourseSyncCompleted(c_lazy, None)
             assert (
-                CourseFileDiscovered(c_lazy, synced_file, ContentSyncState.SYNCED)
+                CourseFileDiscovered(
+                    c_lazy, synced_file, ContentSyncState.SYNCED, queued=False
+                )
                 in events
             )
             assert (
@@ -3335,6 +3337,206 @@ class TestCourseAssignments(unittest.TestCase):
                 assert sync.has_cached_task(p_a1) is False
                 assert sync.has_cached_task(p_a2) is False
                 assert sync.has_cached_task(p_b1) is False
+
+        asyncio.run(run())
+
+class TestDownloadRecordingsToggle(unittest.TestCase):
+    """Tests for download_recordings toggle in IDATSync."""
+
+    @staticmethod
+    def _build_fixture(root: Path, *, recordings_error: Exception | None = None):
+        class _FakeUrlStrategy(UrlContentStrategy):
+            def can_handle(self, url: str) -> bool:
+                return url.startswith("https://")
+
+            async def list_url_content(
+                self, url: str, filename: str, timemodified: int
+            ):
+                return [MoodleContent(Path(filename), timemodified, url)]
+
+        class _FakeDownloader(Downloader):
+            def __init__(self, content_cls: type) -> None:
+                self.content_type = content_cls
+                self.downloaded: list[Path] = []
+
+            def can_handle(self, content: object) -> bool:
+                return isinstance(content, self.content_type)
+
+            async def download(self, content, *, on_progress=None) -> None:
+                self.downloaded.append(content.path)
+
+        course = Course(id=1, name="Algebra")
+        course_dir = root / "Algebra"
+        recordings_dir = course_dir / "Grabaciones"
+        sections = [
+            CourseSection(
+                id=10,
+                name="S1",
+                modules=[
+                    CourseModule(
+                        id=100,
+                        name="Slides",
+                        contents=[
+                            ModuleContent("notes.pdf", "https://moodle/notes.pdf", 200),
+                            ModuleContent("syllabus.pdf", "https://moodle/syllabus.pdf", 100),
+                        ],
+                    )
+                ],
+            )
+        ]
+        paths = {
+            "moodle_new": course_dir / "S1" / "Slides-[100]" / "notes.pdf",
+            "moodle_synced": course_dir / "S1" / "Slides-[100]" / "syllabus.pdf",
+            "rec_synced": recordings_dir / "class1.mp4",
+            "rec_new": recordings_dir / "class2.mp4",
+            "rec_outdated": recordings_dir / "class3.mp4",
+        }
+        recordings = [
+            RecordingContent(Path("class1.mp4"), 100, "https://sp/1.mp4"),
+            RecordingContent(Path("class2.mp4"), 200, "https://sp/2.mp4"),
+            RecordingContent(Path("class3.mp4"), 300, "https://sp/3.mp4"),
+        ]
+
+        fs = MagicMock(spec=FileSystemPort)
+        fs.scan_mtimes.return_value = {
+            paths["moodle_synced"]: 100,
+            paths["rec_synced"]: 100,
+            paths["rec_outdated"]: 150,
+        }
+        course_gw = MagicMock(spec=CourseGateway)
+        course_gw.get_course_sections = AsyncMock(return_value=sections)
+        rec_gw = MagicMock(spec=RecordingGateway)
+        rec_gw.fetch_recordings = (
+            AsyncMock(side_effect=recordings_error)
+            if recordings_error is not None
+            else AsyncMock(return_value=recordings)
+        )
+
+        moodle_dl = _FakeDownloader(MoodleContent)
+        rec_dl = _FakeDownloader(RecordingContent)
+        sync = IDATSync(
+            course_repository=CourseRepository(
+                course_gw, rec_gw, [_FakeUrlStrategy()]
+            ),
+            download_manager=DownloadManager([moodle_dl, rec_dl], fs),
+            downloader_groups=[[moodle_dl], [rec_dl]],
+            file_system=fs,
+            recordings_folder_name="Grabaciones",
+        )
+        return sync, course, course_dir, recordings_dir, paths, fs, moodle_dl, rec_dl
+
+    def test_sync_course_skips_recording_downloads_and_caches_for_manual_download(self):
+        """sync_course(download_recordings=False) discovers, caches, and supports manual download_item."""
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                sync, course, course_dir, rec_dir, paths, fs, moodle_dl, rec_dl = (
+                    self._build_fixture(Path(tmp))
+                )
+                events = [
+                    ev
+                    async for ev in sync.sync_course(
+                        course, course_dir, download_recordings=False
+                    )
+                ]
+                fs.ensure_dir.assert_any_call(rec_dir)
+                assert moodle_dl.downloaded == [paths["moodle_new"]]
+                assert rec_dl.downloaded == []
+
+                discovered = {
+                    e.path: e
+                    for e in events
+                    if isinstance(e, events_mod.CourseFileDiscovered)
+                }
+                assert discovered[paths["moodle_new"]] == events_mod.CourseFileDiscovered(
+                    course, paths["moodle_new"], ContentSyncState.NEW, queued=True
+                )
+                assert discovered[paths["moodle_synced"]] == events_mod.CourseFileDiscovered(
+                    course, paths["moodle_synced"], ContentSyncState.SYNCED, queued=False
+                )
+                assert discovered[paths["rec_synced"]] == events_mod.CourseFileDiscovered(
+                    course, paths["rec_synced"], ContentSyncState.SYNCED, queued=False
+                )
+                assert discovered[paths["rec_new"]] == events_mod.CourseFileDiscovered(
+                    course, paths["rec_new"], ContentSyncState.NEW, queued=False
+                )
+                assert discovered[paths["rec_outdated"]] == events_mod.CourseFileDiscovered(
+                    course, paths["rec_outdated"], ContentSyncState.OUTDATED, queued=False
+                )
+                assert events_mod.CourseDiscoveryCompleted(course, 2, 3) in events
+                assert sync.has_cached_task(paths["rec_new"]) is True
+                assert sync.has_cached_task(paths["rec_outdated"]) is True
+
+                dl_events = [ev async for ev in sync.download_item(paths["rec_new"])]
+                assert dl_events[-1] == events_mod.TaskDownloadCompleted(paths["rec_new"])
+                assert rec_dl.downloaded == [paths["rec_new"]]
+
+        asyncio.run(run())
+
+    def test_sync_courses_forwards_download_recordings_false(self):
+        """sync_courses forwards download_recordings=False to per-course sync."""
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                sync, course, _cdir, _rdir, paths, _fs, moodle_dl, rec_dl = (
+                    self._build_fixture(root)
+                )
+                events = [
+                    ev
+                    async for ev in sync.sync_courses(
+                        root, [course], download_recordings=False
+                    )
+                ]
+                assert moodle_dl.downloaded == [paths["moodle_new"]]
+                assert rec_dl.downloaded == []
+                assert any(
+                    isinstance(e, events_mod.CourseFileDiscovered)
+                    and e.path == paths["rec_new"]
+                    and e.queued is False
+                    for e in events
+                )
+
+        asyncio.run(run())
+
+    def test_fetch_course_contents_emits_queued_false(self):
+        """fetch_course_contents emits queued=False for every discovered item."""
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                sync, course, *_ = self._build_fixture(root)
+                events = [
+                    ev async for ev in sync.fetch_course_contents(root, course)
+                ]
+                discovered = [
+                    e for e in events if isinstance(e, events_mod.CourseFileDiscovered)
+                ]
+                assert discovered
+                assert all(e.queued is False for e in discovered)
+
+        asyncio.run(run())
+
+    def test_recording_discovery_error_preserved_when_download_recordings_false(self):
+        """RemoteServiceError on recording discovery still propagates when download_recordings=False."""
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                sync, course, course_dir, _rdir, paths, _fs, moodle_dl, _rec_dl = (
+                    self._build_fixture(
+                        Path(tmp),
+                        recordings_error=RemoteServiceError("SharePoint unavailable"),
+                    )
+                )
+                events = [
+                    ev
+                    async for ev in sync.sync_course(
+                        course, course_dir, download_recordings=False
+                    )
+                ]
+                assert moodle_dl.downloaded == [paths["moodle_new"]]
+                assert isinstance(events[-1], events_mod.CourseSyncCompleted)
+                assert isinstance(events[-1].error, RemoteServiceError)
 
         asyncio.run(run())
 

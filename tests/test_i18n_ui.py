@@ -35,6 +35,7 @@ from idat_sync.config import SyncConfig
 from idat_sync.domain.course import Course
 from idat_sync.domain.sync import ContentSyncState
 from idat_sync.ui import app as app_module
+from idat_sync.ui.course_tree import CourseTree, RowStatus
 from idat_sync.ui.error_format import (
     format_ui_error,
     format_ui_error_message,
@@ -64,11 +65,12 @@ class TestPreferences(unittest.TestCase):
     """Test unified Preferences model, auto-creation, repair, and saving."""
 
     def test_defaults_and_supported_themes(self):
-        """Preferences defaults to empty strings and is frozen."""
+        """Preferences defaults to empty strings, download_recordings=True, and is frozen."""
         prefs = Preferences()
         assert not prefs.sync_folder
         assert not prefs.theme
         assert not prefs.locale
+        assert prefs.download_recordings is True
         assert frozenset({"light", "dark"}) == SUPPORTED_THEMES
         assert is_supported_theme("light")
         assert is_supported_theme("dark")
@@ -85,6 +87,7 @@ class TestPreferences(unittest.TestCase):
                     sync_folder="  /Cursos/Educación  ",
                     theme="dark",
                     locale="es",
+                    download_recordings=False,
                 ),
             )
             raw_text = path.read_text(encoding="utf-8")
@@ -93,6 +96,7 @@ class TestPreferences(unittest.TestCase):
                 "sync_folder": "/Cursos/Educación",
                 "theme": "dark",
                 "locale": "es",
+                "download_recordings": False,
             }
 
     def test_save_preferences_rejects_invalid_values(self):
@@ -103,6 +107,9 @@ class TestPreferences(unittest.TestCase):
                 Preferences(locale="fr"),  # type: ignore[arg-type]
                 Preferences(theme="neon"),  # type: ignore[arg-type]
                 Preferences(sync_folder=123),  # type: ignore[arg-type]
+                Preferences(download_recordings=1),  # type: ignore[arg-type]
+                Preferences(download_recordings=0),  # type: ignore[arg-type]
+                Preferences(download_recordings="true"),  # type: ignore[arg-type]
             ):
                 with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
                     save_preferences(path, bad)
@@ -129,6 +136,7 @@ class TestPreferences(unittest.TestCase):
                 "sync_folder": "",
                 "theme": "",
                 "locale": "",
+                "download_recordings": True,
             }
 
     def test_load_preferences_resets_corrupt_or_non_object(self):
@@ -144,6 +152,7 @@ class TestPreferences(unittest.TestCase):
                     "sync_folder": "",
                     "theme": "",
                     "locale": "",
+                    "download_recordings": True,
                 }
 
             with (
@@ -154,16 +163,23 @@ class TestPreferences(unittest.TestCase):
             assert prefs == Preferences()
 
     def test_load_preferences_repairs_partial_and_legacy_objects(self):
-        """Valid fields stay; missing/invalid heal to ''; extra keys dropped."""
+        """Valid fields stay; legacy 3-key upgrades silently; invalid values heal with warning."""
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "preferences.json"
-            path.write_text('{"locale": "es"}', encoding="utf-8")
-            prefs = load_preferences(path)
-            assert prefs == Preferences(sync_folder="", theme="", locale="es")
+            path.write_text(
+                json.dumps({"sync_folder": "/Cursos", "theme": "dark", "locale": "es"}),
+                encoding="utf-8",
+            )
+            with self.assertNoLogs("idat_sync.ui.preferences", level="WARNING"):
+                prefs = load_preferences(path)
+            assert prefs == Preferences(
+                sync_folder="/Cursos", theme="dark", locale="es", download_recordings=True
+            )
             assert json.loads(path.read_text(encoding="utf-8")) == {
-                "sync_folder": "",
-                "theme": "",
+                "sync_folder": "/Cursos",
+                "theme": "dark",
                 "locale": "es",
+                "download_recordings": True,
             }
 
             path.write_text(
@@ -172,6 +188,7 @@ class TestPreferences(unittest.TestCase):
                         "locale": "es",
                         "theme": "neon",
                         "sync_folder": "  /Cursos/Educación  ",
+                        "download_recordings": 0,
                         "extra": 1,
                     },
                     ensure_ascii=False,
@@ -181,26 +198,46 @@ class TestPreferences(unittest.TestCase):
             with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
                 repaired = load_preferences(path)
             assert repaired == Preferences(
-                sync_folder="/Cursos/Educación", theme="", locale="es"
+                sync_folder="/Cursos/Educación",
+                theme="",
+                locale="es",
+                download_recordings=True,
             )
             assert json.loads(path.read_text(encoding="utf-8")) == {
                 "sync_folder": "/Cursos/Educación",
                 "theme": "",
                 "locale": "es",
+                "download_recordings": True,
             }
 
+            path.write_text(
+                json.dumps({"download_recordings": "false"}),
+                encoding="utf-8",
+            )
+            with self.assertLogs("idat_sync.ui.preferences", level="WARNING"):
+                repaired_str = load_preferences(path)
+            assert repaired_str.download_recordings is True
+
     def test_load_preferences_does_not_rewrite_already_normalized_file(self):
-        """Already valid normalized 3-key JSON is not rewritten on load."""
+        """Already valid normalized 4-key JSON is not rewritten on load."""
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "preferences.json"
             save_preferences(
                 path,
-                Preferences(sync_folder="/nonexistent/ok", theme="light", locale="en"),
+                Preferences(
+                    sync_folder="/nonexistent/ok",
+                    theme="light",
+                    locale="en",
+                    download_recordings=False,
+                ),
             )
             with patch.object(Path, "write_text") as write_mock:
                 prefs = load_preferences(path)
             assert prefs == Preferences(
-                sync_folder="/nonexistent/ok", theme="light", locale="en"
+                sync_folder="/nonexistent/ok",
+                theme="light",
+                locale="en",
+                download_recordings=False,
             )
             write_mock.assert_not_called()
 
@@ -228,6 +265,8 @@ class TestLocalePreferences(unittest.TestCase):
                 app = self._make_app(cfg)
             assert not app.locale
             assert not app.get_state()["locale"]
+            assert app.download_recordings is True
+            assert app.get_state()["download_recordings"] is True
 
     def test_persist_and_reload_valid_locale(self):
         """Persist 'es' via _JsApi.set_locale and reload it in a new MainApp."""
@@ -246,6 +285,7 @@ class TestLocalePreferences(unittest.TestCase):
                 "sync_folder": "",
                 "theme": "",
                 "locale": "es",
+                "download_recordings": True,
             }
             window.evaluate_js.assert_called_once()
 
@@ -302,25 +342,30 @@ class TestLocalePreferences(unittest.TestCase):
             js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
             js_api.set_locale("es")
             js_api.set_theme("dark")
+            js_api.set_download_recordings(False)
             app.set_sync_folder("  /path/Educación  ")
 
             assert app.get_state()["theme"] == "dark"
+            assert app.get_state()["download_recordings"] is False
             assert app.sync_folder == "/path/Educación"
             assert json.loads(cfg.preferences_file.read_text(encoding="utf-8")) == {
                 "sync_folder": "/path/Educación",
                 "theme": "dark",
                 "locale": "es",
+                "download_recordings": False,
             }
-            assert window.evaluate_js.call_count == 2  # set_locale + set_theme only
+            assert window.evaluate_js.call_count == 3  # set_locale + set_theme + set_download_recordings
 
             reloaded = self._make_app(cfg)
             assert reloaded.locale == "es"
             assert reloaded.theme == "dark"
             assert reloaded.sync_folder == "/path/Educación"
+            assert reloaded.download_recordings is False
             assert reloaded.get_state()["theme"] == "dark"
+            assert reloaded.get_state()["download_recordings"] is False
 
     def test_invalid_theme_and_sync_folder_are_ignored(self):
-        """Ignore unsupported themes and blank/non-string sync_folder values."""
+        """Ignore unsupported themes, blank/non-string sync_folder, and non-bool download_recordings."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -332,14 +377,17 @@ class TestLocalePreferences(unittest.TestCase):
                     app.set_theme(invalid_theme)  # type: ignore[arg-type]
                 for invalid_folder in ("", "   ", None, 123):
                     app.set_sync_folder(invalid_folder)  # type: ignore[arg-type]
+                for invalid_rec in (0, 1, "false", None):
+                    app.set_download_recordings(invalid_rec)  # type: ignore[arg-type]
 
             assert not app.theme
             assert not app.sync_folder
+            assert app.download_recordings is True
             write_mock.assert_not_called()
             window.evaluate_js.assert_not_called()
 
     def test_write_oserror_logs_warning_and_updates_in_memory(self):
-        """Log warning on write OSError and update locale/theme in memory."""
+        """Log warning on write OSError and update locale/theme/download_recordings in memory."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -351,12 +399,14 @@ class TestLocalePreferences(unittest.TestCase):
             ):
                 app.set_locale("es")
                 app.set_theme("dark")
+                app.set_download_recordings(False)
 
             assert app.get_state()["locale"] == "es"
             assert app.get_state()["theme"] == "dark"
+            assert app.get_state()["download_recordings"] is False
             assert app.active_frame is not None
             assert not app.active_frame.error
-            assert window.evaluate_js.call_count == 2
+            assert window.evaluate_js.call_count == 3
 
     def test_sync_folder_restored_across_restart_and_logout(self):
         """SyncFrame restores sync_folder across restart and do_logout()."""
@@ -369,6 +419,7 @@ class TestLocalePreferences(unittest.TestCase):
             assert isinstance(app.active_frame, SyncFrame)
             app.set_locale("es")
             app.set_theme("dark")
+            app.set_download_recordings(False)
             app.active_frame.set_folder_path(str(root / "Cursos"))
             assert app.sync_folder == str(root / "Cursos")
 
@@ -377,16 +428,19 @@ class TestLocalePreferences(unittest.TestCase):
             assert isinstance(restarted.active_frame, SyncFrame)
             assert restarted.active_frame.folder_path == str(root / "Cursos")
             assert restarted.get_state()["folder_path"] == str(root / "Cursos")
+            assert restarted.download_recordings is False
 
-            # Logout must preserve sync_folder, theme, and locale
+            # Logout must preserve sync_folder, theme, locale, and download_recordings
             asyncio.run(restarted.active_frame.do_logout())
             assert restarted.sync_folder == str(root / "Cursos")
             assert restarted.theme == "dark"
             assert restarted.locale == "es"
+            assert restarted.download_recordings is False
             assert json.loads(cfg.preferences_file.read_text(encoding="utf-8")) == {
                 "sync_folder": str(root / "Cursos"),
                 "theme": "dark",
                 "locale": "es",
+                "download_recordings": False,
             }
 
             # Re-authenticate and switch back to SyncFrame
@@ -584,7 +638,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 frame.to_dict()["status_msg"]
             )
 
-            async def clean_sync(_root, _courses):
+            async def clean_sync(_root, _courses, **_kwargs):
                 yield CourseSyncStarted(course, Path(tmpdir) / course.name)
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)
@@ -626,7 +680,7 @@ class TestSyncFrameMessages(unittest.TestCase):
             target = Path(tmpdir) / "file.pdf"
             dl_err = FileSystemError("disk full", operation="write")
 
-            async def failing_sync(_root, _courses):
+            async def failing_sync(_root, _courses, **_kwargs):
                 yield CourseSyncStarted(course, Path(tmpdir))
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)
@@ -672,7 +726,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 course = Course(id=1, name="Course 1")
                 started = asyncio.Event()
 
-                async def slow_sync(_root, _courses):
+                async def slow_sync(_root, _courses, **_kwargs):
                     started.set()
                     await asyncio.Future()
                     yield  # pragma: no cover
@@ -702,7 +756,7 @@ class TestSyncFrameMessages(unittest.TestCase):
             course = Course(id=1, name="Course 1")
             target = Path(tmpdir) / "missing.pdf"
 
-            async def done_sync(_root, _courses):
+            async def done_sync(_root, _courses, **_kwargs):
                 yield CourseSyncStarted(course, Path(tmpdir))
                 yield CourseFileDiscovered(course, target, ContentSyncState.NEW)
                 yield CourseDiscoveryCompleted(course, 0, 1)
@@ -730,7 +784,7 @@ class TestSyncFrameMessages(unittest.TestCase):
         course = Course(id=1, name="Course 1")
         calls: list[int] = []
 
-        async def track_sync(_root, _courses):
+        async def track_sync(_root, _courses, **_kwargs):
             calls.append(1)
             yield CourseSyncCompleted(course=course, error=None)
 
@@ -1231,7 +1285,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 sync_release = asyncio.Event()
                 refreshed: list[int] = []
 
-                async def fake_sync_courses(_root, courses):
+                async def fake_sync_courses(_root, courses, **_kwargs):
                     for c in courses:
                         yield CourseSyncStarted(c, Path(tmp) / c.name)
                         sync_entered.set()
@@ -1384,7 +1438,7 @@ class TestSyncFrameMessages(unittest.TestCase):
                 p1 = cdir / "S1" / "t09.pdf"
                 after_dl_status: dict[str, Any] = {}
 
-                async def fake_sync_courses(_root, courses):
+                async def fake_sync_courses(_root, courses, **_kwargs):
                     c = courses[0]
                     yield CourseSyncStarted(c, cdir)
                     yield CourseFileDiscovered(c, p1, ContentSyncState.NEW)
@@ -1481,6 +1535,176 @@ class TestSyncFrameMessages(unittest.TestCase):
                     assert frame.status == ""
                     assert frame.status_msg is None
                 await frame.aclose()
+
+        asyncio.run(exercise())
+
+
+class TestCourseTreeDownloadRecordings(unittest.TestCase):
+    """Test CourseTree unqueued recording handling and post-sync manual download completion."""
+
+    def test_unqueued_recordings_excluded_from_progress_and_queued_and_safe_post_sync(
+        self,
+    ):
+        """Unqueued New/Outdated files stay downloadable without inflating progress or Activity.queued."""
+        tree = CourseTree()
+        c1 = Course(id=1, name="Algebra")
+        tree.set_courses([c1], {1})
+        cdir = Path("/tmp/Algebra")
+        tree.reset_for_sync([1])
+        tree.start_course(1, cdir)
+
+        moodle_new = cdir / "S1" / "notes.pdf"
+        rec_synced = cdir / "Grabaciones" / "c1.mp4"
+        rec_new = cdir / "Grabaciones" / "c2.mp4"
+        rec_outdated = cdir / "Grabaciones" / "c3.mp4"
+
+        tree.add_file(1, moodle_new, ContentSyncState.NEW, queued=True)
+        tree.add_file(1, rec_synced, ContentSyncState.SYNCED, queued=False)
+        tree.add_file(1, rec_new, ContentSyncState.NEW, queued=False)
+        tree.add_file(1, rec_outdated, ContentSyncState.OUTDATED, queued=False)
+        tree.finish_discovery(1)
+
+        activity = tree.activity_to_dict()
+        assert [item["name"] for item in activity["queued"]] == ["notes.pdf"]
+        assert activity["skipped"] == 1
+
+        # Moodle file completes -> course reaches 100% COMPLETED
+        tree.set_file_status(moodle_new, RowStatus.DOWNLOADING)
+        tree.set_file_status(moodle_new, RowStatus.COMPLETED)
+        tree.set_course_status(1, RowStatus.COMPLETED)
+
+        courses = tree.to_dict()
+        assert courses[0]["status"] == RowStatus.COMPLETED
+        assert courses[0]["progress"] == "100%"
+
+        # Skipped recordings remain resolvable for manual download
+        rec_new_id = "file:1:Grabaciones/c2.mp4"
+        assert tree.resolve_downloadable_file(rec_new_id) == (1, rec_new)
+
+        # Post-sync manual download transitions downloading -> finished without corrupting course
+        tree.set_file_status(rec_new, RowStatus.DOWNLOADING)
+        downloading_names = [i["name"] for i in tree.activity_to_dict()["downloading"]]
+        assert downloading_names == ["c2.mp4"]
+
+        tree.set_file_status(rec_new, RowStatus.COMPLETED)
+        finished_names = [i["name"] for i in tree.activity_to_dict()["finished"]]
+        assert "c2.mp4" in finished_names
+
+        courses_after = tree.to_dict()
+        assert courses_after[0]["status"] == RowStatus.COMPLETED
+        assert courses_after[0]["progress"] == "100%"
+
+
+class TestSyncFrameDownloadRecordings(unittest.TestCase):
+    """Test SyncFrame snapshotting, event.queued forwarding, and post-sync recording downloads."""
+
+    def test_sync_frame_snapshots_download_recordings_and_forwards_queued(self):
+        """do_sync and sync_course snapshot app.download_recordings, forward queued, and support post-sync download_item."""
+
+        async def exercise():
+            with tempfile.TemporaryDirectory() as tmp:
+                c1 = Course(id=1, name="Algebra")
+                cdir = Path(tmp) / "Algebra"
+                moodle_file = cdir / "S1" / "notes.pdf"
+                rec_synced = cdir / "Grabaciones" / "c1.mp4"
+                rec_new_1 = cdir / "Grabaciones" / "c2.mp4"
+                rec_new_2 = cdir / "Grabaciones" / "c3.mp4"
+                seen_flags: list[bool] = []
+                mid_sync_toggled = False
+                dl_started = asyncio.Event()
+                dl_gate = asyncio.Event()
+
+                async def fake_sync_courses(_root, courses, *, download_recordings=True):
+                    seen_flags.append(download_recordings)
+                    c = courses[0]
+                    yield CourseSyncStarted(c, cdir)
+                    yield CourseFileDiscovered(
+                        c, moodle_file, ContentSyncState.NEW, queued=True
+                    )
+                    yield CourseFileDiscovered(
+                        c, rec_synced, ContentSyncState.SYNCED, queued=False
+                    )
+                    yield CourseFileDiscovered(
+                        c, rec_new_1, ContentSyncState.NEW, queued=False
+                    )
+                    yield CourseFileDiscovered(
+                        c, rec_new_2, ContentSyncState.NEW, queued=False
+                    )
+                    yield CourseDiscoveryCompleted(c, 1, 3)
+                    # Simulate mid-sync toggle by user
+                    if not mid_sync_toggled:
+                        app.download_recordings = True
+                    yield TaskDownloadStarted(moodle_file)
+                    yield TaskDownloadCompleted(moodle_file)
+                    yield CourseSyncCompleted(c)
+
+                async def fake_download_item(path: Path):
+                    yield TaskDownloadStarted(path)
+                    dl_started.set()
+                    await dl_gate.wait()
+                    yield TaskDownloadCompleted(path)
+
+                mock_sync = MagicMock(spec=IDATSync)
+                mock_sync.sync_courses = fake_sync_courses
+                mock_sync.download_item = fake_download_item
+                mock_sync.aclose = AsyncMock()
+
+                app = MagicMock()
+                app.download_recordings = False
+                frame = SyncFrame(
+                    app=app,
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                frame.idat_sync = mock_sync
+                frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
+
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
+                    await frame.do_sync()
+
+                assert seen_flags == [False]
+                activity = frame.course_tree.activity_to_dict()
+                assert activity["queued"] == []
+                assert activity["skipped"] == 1
+                assert frame.course_tree.to_dict()[0]["status"] == RowStatus.COMPLETED
+                assert frame.course_tree.to_dict()[0]["progress"] == "100%"
+
+                # Post-sync manual download of skipped recording
+                dl_task = asyncio.create_task(
+                    frame.download_item("file:1:Grabaciones/c2.mp4")
+                )
+                await asyncio.wait_for(dl_started.wait(), timeout=2.0)
+                downloading = frame.course_tree.activity_to_dict()["downloading"]
+                assert [d["name"] for d in downloading] == ["c2.mp4"]
+                dl_gate.set()
+                await dl_task
+                finished = frame.course_tree.activity_to_dict()["finished"]
+                assert "c2.mp4" in [f["name"] for f in finished]
+                assert frame.course_tree.to_dict()[0]["status"] == RowStatus.COMPLETED
+                assert frame.course_tree.to_dict()[0]["progress"] == "100%"
+
+                # Next sync_course picks up updated app.download_recordings (True)
+                mid_sync_toggled = True
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
+                    await frame.sync_course(1)
+                assert seen_flags == [False, True]
+
+                # When app is None, defaults to True
+                frame_no_app = SyncFrame(
+                    app=None,
+                    credentials=MagicMock(),
+                    config=MagicMock(),
+                    folder_path=tmp,
+                )
+                frame_no_app.idat_sync = mock_sync
+                frame_no_app._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
+                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
+                    await frame_no_app.sync_course(1)
+                assert seen_flags == [False, True, True]
+
+                await frame.aclose()
+                await frame_no_app.aclose()
 
         asyncio.run(exercise())
 

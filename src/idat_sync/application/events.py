@@ -31,6 +31,7 @@ class CourseFileDiscovered:
     course: Course
     path: Path
     state: ContentSyncState
+    queued: bool = True
 
 
 @dataclass(frozen=True)

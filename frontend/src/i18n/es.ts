@@ -5,6 +5,9 @@ export const es = {
     "lang.toggle": "EN",
     "lang.toggleTitle": "Cambiar idioma a inglés",
     "theme.toggle": "Cambiar tema",
+    "recordings.toggle": "Grabaciones",
+    "recordings.toggleTitle":
+      "Descargar grabaciones de clase automáticamente al sincronizar",
     "common.close": "Cerrar",
     "common.retry": "Reintentar",
     "common.fileBadge": "ARCH",

@@ -1014,7 +1014,7 @@ class TestSyncFrame(unittest.TestCase):
                         raise RemoteServiceError("network offline", is_network=True)
                     return mock_sync
 
-                async def fake_sync_courses(root_folder, courses):
+                async def fake_sync_courses(root_folder, courses, **_kwargs):
                     assert root_folder == tmpdir
                     assert courses == [current_course]
                     c_dir = Path(tmpdir) / current_course.name
@@ -1121,7 +1121,7 @@ class TestSyncFrame(unittest.TestCase):
                     frame.toggle_course(current_course.id)
                     assert current_course.id in frame.selected_course_ids
 
-                    async def fail_sync_courses(_root_folder, _courses):
+                    async def fail_sync_courses(_root_folder, _courses, **_kwargs):
                         raise CredentialsExpiredError("401 expired")
                         yield  # pragma: no cover
 
@@ -1138,7 +1138,7 @@ class TestSyncFrame(unittest.TestCase):
                     past_course.sections = [CourseSection(id=2, name="Kept")]
                     mock_sync.sync_courses.side_effect = fake_sync_courses
                     await frame.do_sync()
-                    mock_sync.sync_courses.assert_called_with(tmpdir, [current_course])  # pylint: disable=no-member
+                    mock_sync.sync_courses.assert_called_with(tmpdir, [current_course], download_recordings=True)  # pylint: disable=no-member
                     assert len(past_course.sections) == 1
                     assert mock_factory.call_count == 2
 
@@ -1720,7 +1720,7 @@ class TestSyncFrame(unittest.TestCase):
                 sync_started = asyncio.Event()
                 sync_cancelled = asyncio.Event()
 
-                async def slow_sync_courses(_path, _selected):
+                async def slow_sync_courses(_path, _selected, **_kwargs):
                     sync_started.set()
                     try:
                         await asyncio.Future()
@@ -1762,7 +1762,7 @@ class TestSyncFrame(unittest.TestCase):
                 frame.selected_course_ids = {1}
                 frame.set_folder_path(tmpdir)
 
-                async def err_sync_courses(_path, _selected):
+                async def err_sync_courses(_path, _selected, **_kwargs):
                     yield CourseSyncCompleted(c1, RemoteServiceError("boom"))
 
                 mock_service = MagicMock(spec=IDATSync)
@@ -1775,7 +1775,7 @@ class TestSyncFrame(unittest.TestCase):
                     f"Remote service error. Check {cfg.log_file.name} for details."
                 )
 
-                async def ok_sync_courses(_path, _selected):
+                async def ok_sync_courses(_path, _selected, **_kwargs):
                     yield CourseSyncCompleted(c1, None)
 
                 mock_service.sync_courses = ok_sync_courses
@@ -1802,7 +1802,7 @@ class TestSyncFrame(unittest.TestCase):
                 frame.selected_course_ids = {1}
                 frame.set_folder_path(tmpdir)
 
-                async def multi_file_err_sync_courses(_path, _selected):
+                async def multi_file_err_sync_courses(_path, _selected, **_kwargs):
                     c_dir = Path(tmpdir) / c1.name
                     p1 = c_dir / "S1" / "a.pdf"
                     p2 = c_dir / "S1" / "b.pdf"
@@ -1952,7 +1952,7 @@ class TestSyncFrame(unittest.TestCase):
                 frame.clear_selection()
                 synced_course_batches: list[list[int]] = []
 
-                async def prog_sync_courses(_root, courses):
+                async def prog_sync_courses(_root, courses, **_kwargs):
                     synced_course_batches.append([c.id for c in courses])
                     c = courses[0]
                     c_dir = Path(tmpdir) / c.name
@@ -1980,7 +1980,7 @@ class TestSyncFrame(unittest.TestCase):
                 # 5. cancel_sync cancels active sync without closing idat_sync
                 dl_started = asyncio.Event()
 
-                async def cancellable_sync(_root, courses):
+                async def cancellable_sync(_root, courses, **_kwargs):
                     c = courses[0]
                     c_dir = Path(tmpdir) / c.name
                     p_done = c_dir / "S1" / "done.pdf"
@@ -2042,7 +2042,7 @@ class TestSyncFrame(unittest.TestCase):
                 frame._populate_courses([c1, c2])  # noqa: SLF001  # pylint: disable=protected-access
                 frame.set_folder_path(tmpdir)
 
-                async def first_course_sync(_root, courses):
+                async def first_course_sync(_root, courses, **_kwargs):
                     c = courses[0]
                     c_dir = Path(tmpdir) / c.name
                     p_done, p_fail = c_dir / "S1" / "done.pdf", c_dir / "S1" / "bad.pdf"
@@ -2072,7 +2072,7 @@ class TestSyncFrame(unittest.TestCase):
                 snapshots.clear()
                 during_fetch: dict[str, object] = {}
 
-                async def second_course_sync(_root, courses):
+                async def second_course_sync(_root, courses, **_kwargs):
                     c = courses[0]
                     yield CourseSyncStarted(c, Path(tmpdir) / c.name)
                     during_fetch.update(frame.to_dict()["activity"])
@@ -2246,7 +2246,7 @@ class TestCourseTree(unittest.TestCase):
 
         ct.set_file_status(late_p, RowStatus.COMPLETED)
         assert (ct.to_dict()[0]["status"], ct.to_dict()[0]["progress"]) == (
-            RowStatus.SYNCING,
+            RowStatus.COMPLETED,
             "100%",
         )
 

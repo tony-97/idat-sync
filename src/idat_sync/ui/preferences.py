@@ -20,7 +20,7 @@ Theme = Literal["light", "dark"]
 ThemeSetting = Literal["light", "dark", ""]
 SUPPORTED_THEMES: frozenset[Theme] = frozenset({"light", "dark"})
 
-_PREFERENCE_KEYS = frozenset({"sync_folder", "theme", "locale"})
+_PREFERENCE_KEYS = frozenset({"sync_folder", "theme", "locale", "download_recordings"})
 
 
 @dataclass(frozen=True)
@@ -30,6 +30,7 @@ class Preferences:
     sync_folder: str = ""
     theme: ThemeSetting = ""
     locale: LocaleSetting = ""
+    download_recordings: bool = True
 
 
 def is_supported_locale(value: object) -> TypeGuard[Locale]:
@@ -42,11 +43,12 @@ def is_supported_theme(value: object) -> TypeGuard[Theme]:
     return isinstance(value, str) and value in SUPPORTED_THEMES
 
 
-def _to_dict(prefs: Preferences) -> dict[str, str]:
+def _to_dict(prefs: Preferences) -> dict[str, str | bool]:
     return {
         "sync_folder": prefs.sync_folder.strip(),
         "theme": prefs.theme,
         "locale": prefs.locale,
+        "download_recordings": prefs.download_recordings,
     }
 
 
@@ -57,6 +59,7 @@ def _is_valid_preferences(prefs: Preferences) -> bool:
         and (not prefs.theme or is_supported_theme(prefs.theme))
         and isinstance(prefs.locale, str)
         and (not prefs.locale or is_supported_locale(prefs.locale))
+        and isinstance(prefs.download_recordings, bool)
     )
 
 
@@ -88,13 +91,28 @@ def _normalize_object(raw: dict[Any, Any], path: Path) -> Preferences:
     theme: ThemeSetting = _normalize_choice(raw, "theme", is_supported_theme, path)
     locale: LocaleSetting = _normalize_choice(raw, "locale", is_supported_locale, path)
 
+    raw_recordings = raw.get("download_recordings")
+    if isinstance(raw_recordings, bool):
+        download_recordings = raw_recordings
+    else:
+        if "download_recordings" in raw:
+            _LOGGER.warning(
+                "Ignoring invalid download_recordings %r in %s", raw_recordings, path
+            )
+        download_recordings = True
+
     extra_keys = set(raw) - _PREFERENCE_KEYS
     if extra_keys:
         _LOGGER.warning(
             "Dropping unknown preference keys %s in %s", sorted(extra_keys), path
         )
 
-    return Preferences(sync_folder=sync_folder, theme=theme, locale=locale)
+    return Preferences(
+        sync_folder=sync_folder,
+        theme=theme,
+        locale=locale,
+        download_recordings=download_recordings,
+    )
 
 
 def load_preferences(path: Path) -> Preferences:
@@ -107,7 +125,9 @@ def load_preferences(path: Path) -> Preferences:
     else:
         if isinstance(raw, dict):
             prefs = _normalize_object(raw, path)
-            if raw != _to_dict(prefs):
+            if raw != _to_dict(prefs) or not isinstance(
+                raw.get("download_recordings"), bool
+            ):
                 save_preferences(path, prefs)
             return prefs
         _LOGGER.warning("Resetting non-object preferences in %s", path)

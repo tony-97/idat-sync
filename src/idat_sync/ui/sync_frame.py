@@ -552,7 +552,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         self._notify()
 
     def _on_file_discovered(self, event: CourseFileDiscovered) -> None:
-        self.course_tree.add_file(event.course.id, event.path, event.state)
+        self.course_tree.add_file(
+            event.course.id, event.path, event.state, queued=event.queued
+        )
         self._notify()
 
     def _on_discovery_completed(self, course: Course) -> None:
@@ -647,6 +649,7 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
         target_ids: set[int] | None,
         targets: list[Course] | None,
     ) -> None:
+        download_recordings = getattr(self.app, "download_recordings", True)
         idat_sync = await self._ensure_sync_service()
         if targets is None:
             targets = self._resolve_targets(target_ids)
@@ -656,7 +659,9 @@ class SyncFrame(AppFrame):  # pylint: disable=too-many-instance-attributes
             self._notify()
 
         first_error: IDATSyncError | None = None
-        async for event in idat_sync.sync_courses(path, targets):
+        async for event in idat_sync.sync_courses(
+            path, targets, download_recordings=download_recordings
+        ):
             if (
                 isinstance(event, CourseSyncCompleted)
                 and event.error is not None

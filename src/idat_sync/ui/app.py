@@ -133,6 +133,10 @@ class _JsApi:
         """Persist and apply a supported UI theme ('light' or 'dark')."""
         self._call_on_loop(self._app.set_theme, theme)
 
+    def set_download_recordings(self, enabled: bool) -> None:  # noqa: FBT001
+        """Persist and apply whether Sync downloads RecordingContent items."""
+        self._call_on_loop(self._app.set_download_recordings, enabled)
+
     def login(self, username: str, password: str) -> None:
         """Start an async login attempt on the active LoginFrame."""
         if frame := self._login_frame():
@@ -253,6 +257,11 @@ class MainApp:
         return self._preferences.sync_folder
 
     @property
+    def download_recordings(self) -> bool:
+        """Return whether automatic RecordingContent downloads are enabled."""
+        return self._preferences.download_recordings
+
+    @property
     def active_frame(self) -> AppFrame | None:
         """Return the currently active component controller."""
         return self._frame
@@ -262,6 +271,7 @@ class MainApp:
         state = self._frame.to_dict() if self._frame is not None else {}
         state["locale"] = self.locale
         state["theme"] = self.theme
+        state["download_recordings"] = self.download_recordings
         return state
 
     def _update_preferences(
@@ -270,6 +280,7 @@ class MainApp:
         sync_folder: str | None = None,
         theme: ThemeSetting | None = None,
         locale: LocaleSetting | None = None,
+        download_recordings: bool | None = None,
     ) -> None:
         updated = self._preferences
         if sync_folder is not None:
@@ -278,6 +289,8 @@ class MainApp:
             updated = replace(updated, theme=theme)
         if locale is not None:
             updated = replace(updated, locale=locale)
+        if download_recordings is not None:
+            updated = replace(updated, download_recordings=download_recordings)
         self._preferences = updated
         save_preferences(self.config.preferences_file, self._preferences)
 
@@ -293,6 +306,13 @@ class MainApp:
         if not is_supported_theme(theme):
             return
         self._update_preferences(theme=theme)
+        self.push_state()
+
+    def set_download_recordings(self, enabled: bool) -> None:  # noqa: FBT001
+        """Persist and apply the download_recordings preference, ignoring non-bools."""
+        if not isinstance(enabled, bool):
+            return
+        self._update_preferences(download_recordings=enabled)
         self.push_state()
 
     def set_sync_folder(self, path: str) -> None:

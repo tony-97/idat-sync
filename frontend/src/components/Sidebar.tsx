@@ -138,6 +138,18 @@ export const Sidebar: Component<SidebarProps> = (props) => {
               <Badge tone={activityBadgeTone()}>{activityBadgeCount()}</Badge>
             </Show>
           </Button>
+          <Button
+            active={appState.download_recordings}
+            aria-pressed={appState.download_recordings}
+            title={t("recordings.toggleTitle")}
+            disabled={appState.is_syncing}
+            onClick={() =>
+              callApi("set_download_recordings", !appState.download_recordings)
+            }
+          >
+            <Icon name="video" size={15} />
+            <span class="max-sm:hidden">{t("recordings.toggle")}</span>
+          </Button>
           <LocaleToggle />
           <Button
             size="icon"

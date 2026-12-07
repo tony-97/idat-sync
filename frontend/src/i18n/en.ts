@@ -19,6 +19,8 @@ export const en = {
     "lang.toggle": "ES",
     "lang.toggleTitle": "Switch language to Spanish",
     "theme.toggle": "Toggle theme",
+    "recordings.toggle": "Recordings",
+    "recordings.toggleTitle": "Download class recordings automatically during sync",
     "common.close": "Close",
     "common.retry": "Retry",
     "common.fileBadge": "FILE",

@@ -127,6 +127,7 @@ class _FileNode:  # pylint: disable=too-many-instance-attributes
     status: RowStatus
     discovered_status: RowStatus
     on_disk: bool = False
+    queued: bool = True
     error: UiText = field(default_factory=UiText)
     dl: _FileProgress = field(default_factory=_FileProgress)
 
@@ -341,28 +342,36 @@ class CourseTree:
         node.progress_text = "..."
         node.open = False
 
-    def add_file(self, course_id: int, path: Path, state: ContentSyncState) -> None:
+    def add_file(
+        self,
+        course_id: int,
+        path: Path,
+        state: ContentSyncState,
+        *,
+        queued: bool = True,
+    ) -> None:
         """Insert one discovered file under ``course_id`` and refresh progress."""
         if (node := self._nodes.get(course_id)) is None:
             return
-        course_dir = node.course_dir or Path()
         if node.progress is None:
             node.progress = Progress()
         row_status = _STATE_TO_ROW[state]
         file_node = self._insert_file(
             node,
-            course_dir,
             path,
             row_status,
             on_disk=(state is ContentSyncState.SYNCED),
         )
+        file_node.queued = queued
         if state is ContentSyncState.SYNCED:
             file_node.dl.percent = 100
             node.progress.done += 1
+            node.progress.total += 1
         else:
             node.file_paths.add(path)
             self._file_to_course[path] = (course_id, file_node)
-        node.progress.total += 1
+            if queued:
+                node.progress.total += 1
         node.status, node.progress_text = self._format_progress(node)
         node.open = True
 
@@ -432,7 +441,7 @@ class CourseTree:
             if (node := self._nodes.get(course_id)) is not None:
                 if (
                     node.progress is not None
-                    and node.status is not RowStatus.IDLE
+                    and node.status in _ACTIVE_COURSE_STATUSES
                 ):
                     node.progress.done += 1
                     node.status, node.progress_text = self._format_progress(node)
@@ -479,6 +488,54 @@ class CourseTree:
                     file_node.dl.reset(percent=0)
                     file_node.error = UiText()
 
+    @staticmethod
+    def _record_activity_file(
+        buckets: dict[str, list[dict[str, Any]]],
+        node: _CourseNode,
+        file_node: _FileNode,
+    ) -> int:
+        if file_node.status is RowStatus.SYNCED:
+            return 1
+        base = {
+            "id": file_node.id,
+            "course_id": node.course_id,
+            "course_name": node.name,
+            "name": file_node.name,
+            "rel_path": file_node.rel_path,
+        }
+        if file_node.status is RowStatus.DOWNLOADING:
+            buckets["downloading"].append(
+                {
+                    **base,
+                    "downloaded": file_node.dl.downloaded,
+                    "total": file_node.dl.total,
+                    "percent": file_node.dl.percent,
+                    "speed_bps": file_node.dl.speed_bps,
+                }
+            )
+        elif (
+            file_node.status in {RowStatus.NEW, RowStatus.OUTDATED}
+            and file_node.queued
+        ):
+            buckets["queued"].append({**base, "status": str(file_node.status)})
+        elif file_node.status is RowStatus.COMPLETED:
+            buckets["finished"].append(
+                {
+                    **base,
+                    "downloaded": file_node.dl.downloaded,
+                    "total": file_node.dl.total,
+                }
+            )
+        elif file_node.status is RowStatus.FAILED:
+            buckets["failed"].append(
+                {
+                    **base,
+                    "error": file_node.error.text,
+                    "error_msg": file_node.error.msg,
+                }
+            )
+        return 0
+
     def activity_to_dict(self) -> dict[str, Any]:
         """Project aggregate activity counters and per-bucket file lists."""
         buckets: dict[str, list[dict[str, Any]]] = {
@@ -499,36 +556,7 @@ class CourseTree:
                     and (node.course_dir / f.rel_path) not in self._activity_file_paths
                 ):
                     continue
-                if f.status is RowStatus.SYNCED:
-                    skipped += 1
-                    continue
-                base = {
-                    "id": f.id,
-                    "course_id": node.course_id,
-                    "course_name": node.name,
-                    "name": f.name,
-                    "rel_path": f.rel_path,
-                }
-                if f.status is RowStatus.DOWNLOADING:
-                    buckets["downloading"].append(
-                        {
-                            **base,
-                            "downloaded": f.dl.downloaded,
-                            "total": f.dl.total,
-                            "percent": f.dl.percent,
-                            "speed_bps": f.dl.speed_bps,
-                        }
-                    )
-                elif f.status in {RowStatus.NEW, RowStatus.OUTDATED}:
-                    buckets["queued"].append({**base, "status": str(f.status)})
-                elif f.status is RowStatus.COMPLETED:
-                    buckets["finished"].append(
-                        {**base, "downloaded": f.dl.downloaded, "total": f.dl.total}
-                    )
-                elif f.status is RowStatus.FAILED:
-                    buckets["failed"].append(
-                        {**base, "error": f.error.text, "error_msg": f.error.msg}
-                    )
+                skipped += self._record_activity_file(buckets, node, f)
         completed = len(buckets["finished"])
         failed_count = len(buckets["failed"])
         total_pending = (
@@ -595,7 +623,7 @@ class CourseTree:
             node.course_dir = course_dir
             for path in paths:
                 file_node = self._insert_file(
-                    node, course_dir, path, RowStatus.SYNCED, on_disk=True
+                    node, path, RowStatus.SYNCED, on_disk=True
                 )
                 file_node.dl.percent = 100
                 node.file_paths.add(path)
@@ -647,9 +675,7 @@ class CourseTree:
                 self._file_to_course[path] = (course_id, existing)
                 return
         is_synced = state is ContentSyncState.SYNCED
-        file_node = self._insert_file(
-            node, node.course_dir, path, row_status, on_disk=is_synced
-        )
+        file_node = self._insert_file(node, path, row_status, on_disk=is_synced)
         if is_synced:
             file_node.dl.percent = 100
         node.file_paths.add(path)
@@ -726,12 +752,12 @@ class CourseTree:
     def _insert_file(
         self,
         node: _CourseNode,
-        course_dir: Path,
         path: Path,
         status: RowStatus,
         *,
         on_disk: bool = False,
     ) -> _FileNode:
+        course_dir = node.course_dir or Path()
         rel = path.relative_to(course_dir) if path.is_relative_to(course_dir) else path
         file_node = _FileNode(
             id=f"file:{node.course_id}:{rel.as_posix()}",
