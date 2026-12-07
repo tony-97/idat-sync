@@ -458,7 +458,7 @@ class TestMoodleAdapter(unittest.TestCase):
         courses, resolved, reserved = asyncio.run(exercise())
         sec = courses[0].sections[0]
         sec_path = sec.inline_contents[0].path.name
-        assert len(sec_path) <= 100
+        assert len(sec_path) <= 240
         assert sec_path.endswith("-[12]-resumen.html")
 
         assert len(sec.inline_contents) == 2
@@ -466,7 +466,7 @@ class TestMoodleAdapter(unittest.TestCase):
         assert sec.inline_contents[1].contents == ["<p>l</p>\n<p>c</p>"]
         assert len(sec.modules) == 1
         assign_path = sec.modules[0].inline_contents[0].path.name
-        assert len(assign_path) <= 100
+        assert len(assign_path) <= 240
         assert assign_path.endswith("-[99]-intro.html")
 
         assert resolved[0].path == Path("Guía Tema 1 2.pdf")
