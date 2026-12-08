@@ -305,17 +305,13 @@ class IDATSync:  # pylint: disable=too-many-instance-attributes
         """Scan local course directories for existing files without creating folders."""
         root = Path(root_folder)
 
-        def _scan() -> dict[int, list[Path]]:
-            return {
-                course.id: sorted(
-                    self.file_system.scan_mtimes(
-                        root / safe_filename(course.name)
-                    ).keys()
-                )
-                for course in courses
-            }
+        async def _scan_course(course: Course) -> tuple[int, list[Path]]:
+            mtimes = await asyncio.to_thread(
+                self.file_system.scan_mtimes, root / safe_filename(course.name)
+            )
+            return course.id, sorted(mtimes.keys())
 
-        return await asyncio.to_thread(_scan)
+        return dict(await asyncio.gather(*(_scan_course(c) for c in courses)))
 
     def has_cached_task(self, path: Path) -> bool:
         """Return True when a pending DownloadTask is cached for ``path``."""

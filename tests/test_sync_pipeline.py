@@ -569,6 +569,8 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             assert mtimes.get(test_file) == 1234567890
             assert part_file not in mtimes
             assert staged_file not in mtimes
+            assert not fs.scan_mtimes(tmp_path / "missing_dir")
+            assert not fs.scan_mtimes(test_file)
             assert fs.read_bytes(test_file) == b"content"
             assert fs.read_bytes(tmp_path / "missing.txt") is None
 
@@ -619,7 +621,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             assert dir_err.exception.operation == "access"
 
             with (
-                patch.object(Path, "rglob", side_effect=OSError("io failure")),
+                patch.object(os, "scandir", side_effect=OSError("io failure")),
                 self.assertRaisesRegex(FileSystemError, "io failure") as scan_err,
             ):
                 fs.scan_mtimes(tmp_path)
@@ -3372,6 +3374,39 @@ class TestCourseAssignments(unittest.TestCase):
                 assert result == {7: [file_a]}
                 fs.scan_mtimes.assert_called_once_with(course_dir)
                 assert not fs.ensure_dir.call_count
+
+        asyncio.run(run())
+
+    def test_scan_local_courses_scans_multiple_courses_concurrently(self):
+        """scan_local_courses fans out per-course scans across worker threads."""
+
+        async def run():
+            barrier = threading.Barrier(2, timeout=1.0)
+            root = Path("sync_root")
+            courses = [Course(id=1, name="Course A"), Course(id=2, name="Course B")]
+
+            def fake_scan(course_dir: Path) -> dict[Path, int]:
+                barrier.wait()
+                return {course_dir / "a.pdf": 10}
+
+            fs = MagicMock(spec=FileSystemPort)
+            fs.scan_mtimes.side_effect = fake_scan
+            sync = IDATSync(
+                course_repository=CourseRepository(
+                    MagicMock(spec=CourseGateway),
+                    MagicMock(spec=RecordingGateway),
+                    [],
+                ),
+                download_manager=DownloadManager([], fs),
+                downloader_groups=[],
+                file_system=fs,
+                recordings_folder_name="Grabaciones",
+            )
+            result = await sync.scan_local_courses(root, courses)
+            assert result == {
+                1: [root / "Course A" / "a.pdf"],
+                2: [root / "Course B" / "a.pdf"],
+            }
 
         asyncio.run(run())
 

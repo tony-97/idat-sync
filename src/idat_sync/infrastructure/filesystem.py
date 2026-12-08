@@ -2,6 +2,7 @@
 
 import os
 import platform
+from collections.abc import Iterable
 from pathlib import Path
 
 from idat_sync.application.ports import FileSystemError, FileSystemPort
@@ -24,21 +25,42 @@ def windows_long_path(path: Path | str) -> Path:
     return Path(resolved)
 
 
+def _collect_scandir_entries(
+    entries: Iterable[os.DirEntry[str]],
+    caller_dir: Path,
+    stack: list[tuple[str, Path]],
+    local_map: dict[Path, int],
+) -> None:
+    for entry in entries:
+        if entry.name.endswith(".part"):
+            continue
+        target = caller_dir / entry.name
+        if entry.is_dir(follow_symlinks=False):
+            stack.append((entry.path, target))
+        elif entry.is_file():
+            local_map[target] = int(entry.stat().st_mtime)
+
+
 class LocalFileSystemAdapter(FileSystemPort):
     """Filesystem port implementation backed by local disk."""
 
     def scan_mtimes(self, root_dir: Path | str) -> dict[Path, int]:
         """Scan ``root_dir`` recursively and return relative-path mtime map."""
         caller_root = Path(root_dir)
-        os_root = windows_long_path(caller_root)
+        os_root = str(windows_long_path(caller_root))
         local_map: dict[Path, int] = {}
         try:
-            if os_root.exists():
-                for path in os_root.rglob("*"):
-                    if path.is_file():
-                        rel = path.relative_to(os_root)
-                        if not any(part.endswith(".part") for part in rel.parts):
-                            local_map[caller_root / rel] = int(path.stat().st_mtime)
+            try:
+                root_it = os.scandir(os_root)
+            except (FileNotFoundError, NotADirectoryError):
+                return local_map
+            stack: list[tuple[str, Path]] = []
+            with root_it:
+                _collect_scandir_entries(root_it, caller_root, stack, local_map)
+            while stack:
+                os_cur, call_cur = stack.pop()
+                with os.scandir(os_cur) as it:
+                    _collect_scandir_entries(it, call_cur, stack, local_map)
         except OSError as exc:
             raise FileSystemError(
                 f"Could not scan directory '{root_dir}': {exc}"
