@@ -2889,6 +2889,52 @@ class TestOpenFilePackaging(unittest.TestCase):
             assert "window.__INITIAL_STATE__=" in html_arg
             assert '<div id="root"><div' in html_arg
 
+    def test_main_app_run_sets_background_color_and_hooks_before_show(self):
+        """Pass resolved surface color to create_window and apply on before_show."""
+
+        def _run_case(persisted_theme: str, sys_theme: str | None):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                cfg = SyncConfig(
+                    session_file=Path(tmpdir) / "session.json",
+                    preferences_file=Path(tmpdir) / "preferences.json",
+                )
+                fake_platform = MagicMock(spec=PlatformHost)
+                fake_platform.system_theme.return_value = sys_theme
+                fake_platform.system_locale.return_value = "en"
+                fake_platform.icon_resource_name.return_value = None
+                app = make_test_main_app(cfg, platform=fake_platform)
+                if persisted_theme:
+                    app.set_theme(persisted_theme)
+                handlers = []
+                fake_window = MagicMock()
+
+                def _add_handler(fn):
+                    handlers.append(fn)
+                    return fake_window.events.before_show
+
+                fake_window.events.before_show.__iadd__.side_effect = _add_handler
+                fake_webview = MagicMock()
+                fake_webview.create_window.return_value = fake_window
+                fake_webview.start.side_effect = lambda **_kw: [fn() for fn in handlers]
+
+                with patch.dict(sys.modules, {"webview": fake_webview}):
+                    app.run()
+
+                return (
+                    fake_webview.create_window.call_args.kwargs["background_color"],
+                    (fake_window, fake_platform.apply_webview_background),
+                )
+
+        for persisted_theme, sys_theme, expected_bg in (
+            ("dark", None, "#15181d"),
+            ("", "dark", "#15181d"),
+            ("light", "dark", "#ffffff"),
+            ("", None, "#ffffff"),
+        ):
+            bg_color, (window, apply_mock) = _run_case(persisted_theme, sys_theme)
+            assert bg_color == expected_bg
+            apply_mock.assert_called_once_with(window, expected_bg)
+
 
 class TestNativePlatformHost(unittest.TestCase):
     """Unit tests for DesktopPlatformHost, AndroidPlatformHost, and factory."""
@@ -3154,6 +3200,33 @@ class TestNativePlatformHost(unittest.TestCase):
         )
         with patch.dict(sys.modules, {"jnius": broken_jnius}):
             assert android.system_locale() is None
+
+    def test_apply_webview_background(self):
+        """Apply signed ARGB background on Android WebView and no-op on desktop."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
+
+        desktop_window = MagicMock()
+        desktop.apply_webview_background(desktop_window, "#15181d")
+        desktop_window.native.webview.setBackgroundColor.assert_not_called()
+
+        android_window = MagicMock()
+        android.apply_webview_background(android_window, "#15181d")
+        android_window.native.webview.setBackgroundColor.assert_called_once_with(
+            -15394787
+        )
+
+        android_window.native.webview.setBackgroundColor.reset_mock()
+        android.apply_webview_background(android_window, "#ffffff")
+        android_window.native.webview.setBackgroundColor.assert_called_once_with(-1)
+
+        android.apply_webview_background(None, "#15181d")
+        android.apply_webview_background(types.SimpleNamespace(native=None), "#15181d")
+        failing_window = MagicMock()
+        failing_window.native.webview.setBackgroundColor.side_effect = RuntimeError(
+            "jni error"
+        )
+        android.apply_webview_background(failing_window, "#15181d")
 
 
 if __name__ == "__main__":

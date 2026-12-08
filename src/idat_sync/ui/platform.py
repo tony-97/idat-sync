@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import locale
 import logging
@@ -58,6 +59,9 @@ class PlatformHost(Protocol):
     def icon_resource_name(self) -> str | None:
         """Return the packaged window icon resource name, or ``None``."""
 
+    def apply_webview_background(self, window: Any, background_color: str) -> None:  # noqa: ANN401
+        """Apply ``background_color`` to the native WebView before show."""
+
 
 class NativePlatformHost:
     """Base native implementation of :class:`PlatformHost`."""
@@ -96,6 +100,10 @@ class NativePlatformHost:
 
     def icon_resource_name(self) -> str | None:
         """Return the packaged window icon filename for the current platform."""
+        raise NotImplementedError
+
+    def apply_webview_background(self, window: Any, background_color: str) -> None:  # noqa: ANN401
+        """Apply ``background_color`` to the native WebView before show."""
         raise NotImplementedError
 
 
@@ -160,6 +168,10 @@ class DesktopPlatformHost(NativePlatformHost):
     def icon_resource_name(self) -> str | None:
         """Return ``icon.ico`` on Windows and ``icon.png`` on other desktops."""
         return "icon.ico" if sys.platform == "win32" else "icon.png"
+
+    def apply_webview_background(self, window: Any, background_color: str) -> None:  # noqa: ANN401
+        """No-op on desktop; pywebview applies ``window.background_color`` natively."""
+        del window, background_color
 
 
 class AndroidPlatformHost(NativePlatformHost):
@@ -227,6 +239,17 @@ class AndroidPlatformHost(NativePlatformHost):
     def icon_resource_name(self) -> str | None:
         """Return ``None`` on Android (window icon comes from APK metadata)."""
         return None
+
+    def apply_webview_background(self, window: Any, background_color: str) -> None:  # noqa: ANN401
+        """Apply ``background_color`` to Android's native WebView before show."""
+        # pywebview's Android backend ignores window.background_color and attaches
+        # a default-white WebView before loadDataWithBaseURL paints its first frame.
+        webview = getattr(getattr(window, "native", None), "webview", None)
+        if webview is None:
+            return
+        with contextlib.suppress(Exception):
+            argb = (0xFF000000 | int(background_color.lstrip("#"), 16)) - 0x100000000
+            webview.setBackgroundColor(argb)
 
 
 def create_platform_host() -> NativePlatformHost:

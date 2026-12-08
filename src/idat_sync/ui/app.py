@@ -102,6 +102,8 @@ def _start_webview(webview: Any, platform: PlatformHost) -> None:  # noqa: ANN40
 
 
 _FOLDER_PLACEHOLDER = "__IDAT_FOLDER_PATH__"
+_DARK_SURFACE = "#15181d"
+_LIGHT_SURFACE = "#ffffff"
 
 
 def _safe_json_for_script(payload: Mapping[str, Any]) -> str:
@@ -155,18 +157,13 @@ def _resolve_startup_prefs(
     return resolved_theme, sys_locale if is_supported_locale(sys_locale) else "en"
 
 
-def load_ui_html(
+def _render_ui_html(
     initial_state: Mapping[str, Any],
-    *,
-    platform: PlatformHost | None = None,
+    resolved_theme: Theme | None,
+    resolved_locale: Locale,
 ) -> str:
-    """Load the bundled SolidJS HTML with theme, locale, state, and fragment."""
     ui_files = importlib.resources.files("idat_sync.ui")
     html = ui_files.joinpath("index.html").read_text(encoding="utf-8")
-    # shortcut: read once at startup (no live switch until restart);
-    # Android WebView ignores prefers-color-scheme under p4a's default theme.
-    host = platform or NativePlatformHost()
-    resolved_theme, resolved_locale = _resolve_startup_prefs(initial_state, host)
 
     html_attrs = f'lang="{resolved_locale}"'
     if resolved_theme is not None:
@@ -193,6 +190,19 @@ def load_ui_html(
                 html_lib.escape(str(initial_state["folder_path"]), quote=True),
             )
     return html.replace("<!--APP_HTML-->", fragment, 1)
+
+
+def load_ui_html(
+    initial_state: Mapping[str, Any],
+    *,
+    platform: PlatformHost | None = None,
+) -> str:
+    """Load the bundled SolidJS HTML with theme, locale, state, and fragment."""
+    # shortcut: read once at startup (no live switch until restart);
+    # Android WebView ignores prefers-color-scheme under p4a's default theme.
+    host = platform or NativePlatformHost()
+    resolved_theme, resolved_locale = _resolve_startup_prefs(initial_state, host)
+    return _render_ui_html(initial_state, resolved_theme, resolved_locale)
 
 
 class MainApp:  # pylint: disable=too-many-public-methods
@@ -388,10 +398,15 @@ class MainApp:  # pylint: disable=too-many-public-methods
             with contextlib.suppress(Exception):
                 future.result(timeout=5)
 
-    def _hook_window_events(self) -> None:
+    def _hook_window_events(self, background_color: str) -> None:
         events = getattr(self.window, "events", None)
         if events is not None and hasattr(events, "closing"):
             events.closing += self._on_window_closing
+        before_show = getattr(events, "before_show", None)
+        if before_show is not None and hasattr(before_show, "__iadd__"):
+            before_show += lambda: self._deps.platform.apply_webview_background(
+                self.window, background_color
+            )
         loaded_event = getattr(events, "loaded", None)
         has_loaded = loaded_event is not None and hasattr(loaded_event, "__iadd__")
         self._bridge.start(defer_until_loaded=has_loaded)
@@ -407,15 +422,23 @@ class MainApp:  # pylint: disable=too-many-public-methods
         thread = threading.Thread(target=self._run_loop, daemon=True)
         thread.start()
         try:
+            initial_state = self.get_state()
+            resolved_theme, resolved_locale = _resolve_startup_prefs(
+                initial_state, self._deps.platform
+            )
+            bg_color = _DARK_SURFACE if resolved_theme == "dark" else _LIGHT_SURFACE
             if self._bridge.window is None:
                 self._bridge.window = webview.create_window(
                     "IDAT Sync",
-                    html=load_ui_html(self.get_state(), platform=self._deps.platform),
+                    html=_render_ui_html(
+                        initial_state, resolved_theme, resolved_locale
+                    ),
                     js_api=JsApi(self),
+                    background_color=bg_color,
                     min_size=(400, 500),
                     **_centered_window_kwargs(webview),
                 )
-            self._hook_window_events()
+            self._hook_window_events(bg_color)
             if isinstance(self._frame, SyncFrame) and not self._frame.courses_loaded:
                 asyncio.run_coroutine_threadsafe(
                     self._frame.load_idat_sync(self._frame.credentials), self.loop
