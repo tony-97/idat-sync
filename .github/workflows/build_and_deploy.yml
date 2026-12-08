@@ -53,7 +53,17 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Setup FFmpeg
+        if: matrix.os != 'macos-latest'
         uses: AnimMouse/setup-ffmpeg@v1
+
+      - name: Setup FFmpeg (macOS)
+        if: matrix.os == 'macos-latest'
+        run: |
+          mkdir -p "${{ runner.temp }}/ffmpeg"
+          curl -fsSL https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64 -o "${{ runner.temp }}/ffmpeg/ffmpeg"
+          curl -fsSL https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-arm64 -o "${{ runner.temp }}/ffmpeg/ffprobe"
+          chmod +x "${{ runner.temp }}/ffmpeg/ffmpeg" "${{ runner.temp }}/ffmpeg/ffprobe"
+          echo "${{ runner.temp }}/ffmpeg" >> "$GITHUB_PATH"
 
       - name: Set up Python
         uses: actions/setup-python@v7
