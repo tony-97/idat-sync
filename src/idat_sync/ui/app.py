@@ -3,24 +3,19 @@
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import importlib
 import importlib.resources
-import mimetypes
-import os
-import subprocess
-import sys
 import threading
-from dataclasses import replace
-from pathlib import Path
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from idat_sync.bootstrap import create_auth_service
-from idat_sync.config import WEBVIEW_USER_AGENT, is_android
+from idat_sync.config import WEBVIEW_USER_AGENT
 from idat_sync.ui.base import AppFrame
 from idat_sync.ui.bridge import WebViewBridge
+from idat_sync.ui.js_api import JsApi
 from idat_sync.ui.login_frame import LoginFrame
+from idat_sync.ui.platform import NativePlatformHost, PlatformHost
 from idat_sync.ui.preferences import (
     LocaleSetting,
     Preferences,
@@ -33,47 +28,35 @@ from idat_sync.ui.preferences import (
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Awaitable, Callable
+    from pathlib import Path
 
-    from idat_sync.config import SyncConfig
+    from idat_sync.application.auth_service import AuthService
+    from idat_sync.application.ports import Credentials
+    from idat_sync.application.sync_service import IDATSync
 
-
-def _folder_dialog_type() -> Any:  # noqa: ANN401
-    webview = importlib.import_module("webview")
-    return webview.FileDialog.FOLDER
-
-
-def _android_system_theme() -> str | None:
-    if not is_android():
-        return None
-    theme: str | None = None
-    try:
-        jnius = importlib.import_module("jnius")
-        activity = jnius.autoclass("org.kivy.android.PythonActivity").mActivity
-        config_cls = jnius.autoclass("android.content.res.Configuration")
-        night = (
-            activity.getResources().getConfiguration().uiMode
-            & config_cls.UI_MODE_NIGHT_MASK
-        )
-        if night == config_cls.UI_MODE_NIGHT_YES:
-            theme = "dark"
-        elif night == config_cls.UI_MODE_NIGHT_NO:
-            theme = "light"
-    except Exception:
-        return None
-    return theme
+type SyncServiceFactory = Callable[[Credentials], Awaitable[IDATSync]]
 
 
-def _icon_resource_name() -> str | None:
-    if is_android():
-        return None
-    return "icon.ico" if sys.platform == "win32" else "icon.png"
+@dataclass(frozen=True)
+class AppOptions:
+    """UI-level configuration options for :class:`MainApp`."""
+
+    preferences_file: Path
+    log_file_name: str = "log.err"
 
 
-def _start_webview(webview: Any) -> None:  # noqa: ANN401
+@dataclass(frozen=True)
+class _AppDeps:
+    sync_service_factory: SyncServiceFactory
+    options: AppOptions
+    platform: PlatformHost
+
+
+def _start_webview(webview: Any, platform: PlatformHost) -> None:  # noqa: ANN401
     start_kwargs: dict[str, Any] = {"user_agent": WEBVIEW_USER_AGENT}
     with contextlib.ExitStack() as stack:
-        if icon_name := _icon_resource_name():
+        if icon_name := platform.icon_resource_name():
             resource = importlib.resources.files("idat_sync.ui").joinpath(icon_name)
             icon_path = stack.enter_context(importlib.resources.as_file(resource))
             if icon_path.is_file():
@@ -81,7 +64,11 @@ def _start_webview(webview: Any) -> None:  # noqa: ANN401
         webview.start(**start_kwargs)
 
 
-def load_ui_html(theme: ThemeSetting = "") -> str:
+def load_ui_html(
+    theme: ThemeSetting = "",
+    *,
+    platform: PlatformHost | None = None,
+) -> str:
     """Load the bundled single-file SolidJS HTML UI asset."""
     html = (
         importlib.resources.files("idat_sync.ui")
@@ -90,213 +77,33 @@ def load_ui_html(theme: ThemeSetting = "") -> str:
     )
     # shortcut: read once at startup (no live switch until restart);
     # Android WebView ignores prefers-color-scheme under p4a's default theme.
-    resolved_theme = theme if is_supported_theme(theme) else _android_system_theme()
+    host = platform or NativePlatformHost()
+    resolved_theme = theme if is_supported_theme(theme) else host.system_theme()
     if resolved_theme:
         html = html.replace("<html", f'<html data-theme="{resolved_theme}"', 1)
     return html
 
 
-class _JsApi:
-    """JavaScript bridge exposing MainApp and active frame actions to pywebview."""
-
-    def __init__(self, app: MainApp, *, sync_timeout: float = 5.0) -> None:
-        self._app = app
-        self._sync_timeout = sync_timeout
-
-    def _call_on_loop(self, func: Callable[..., Any], *args: Any) -> None:  # noqa: ANN401
-        if self._app.is_closing:
-            return
-        if self._app.loop.is_running():
-            with contextlib.suppress(RuntimeError):
-                self._app.loop.call_soon_threadsafe(func, *args)
-        elif not self._app.loop.is_closed():
-            func(*args)
-
-    def _call_sync_on_loop[T](
-        self,
-        func: Callable[..., T],
-        *args: Any,  # noqa: ANN401
-        default: T,
-    ) -> T:
-        if self._app.is_closing:
-            return default
-        if not self._app.loop.is_running():
-            return default if self._app.loop.is_closed() else func(*args)
-        future: concurrent.futures.Future[T] = concurrent.futures.Future()
-
-        def _run() -> None:
-            if future.set_running_or_notify_cancel():
-                if self._app.is_closing:
-                    future.set_result(default)
-                    return
-                try:
-                    future.set_result(func(*args))
-                except Exception as exc:
-                    future.set_exception(exc)
-
-        try:
-            self._app.loop.call_soon_threadsafe(_run)
-            return future.result(timeout=self._sync_timeout)
-        except (
-            TimeoutError,
-            concurrent.futures.CancelledError,
-            RuntimeError,
-        ):
-            future.cancel()
-            return default
-
-    def _dispatch_frame[F: AppFrame](
-        self,
-        frame_type: type[F],
-        action: Callable[[F], Any],
-    ) -> None:
-        def _run() -> None:
-            if self._app.is_closing:
-                return
-            frame = self._app.active_frame
-            if isinstance(frame, frame_type):
-                action(frame)
-
-        self._call_on_loop(_run)
-
-    def _dispatch_frame_async[F: AppFrame](
-        self,
-        frame_type: type[F],
-        action: Callable[[F], Coroutine[Any, Any, Any]],
-    ) -> None:
-        def _run() -> None:
-            if self._app.is_closing or not self._app.loop.is_running():
-                return
-            frame = self._app.active_frame
-            if not isinstance(frame, frame_type):
-                return
-            coro = action(frame)
-            try:
-                self._app.loop.create_task(coro)
-            except RuntimeError:
-                coro.close()
-
-        self._call_on_loop(_run)
-
-    def get_state(self) -> dict[str, Any]:
-        """Return the current serialized UI state snapshot."""
-        return self._call_sync_on_loop(self._app.get_state, default={})
-
-    def set_locale(self, locale: str) -> None:
-        """Persist and apply a supported UI locale ('en' or 'es')."""
-        self._call_on_loop(self._app.set_locale, locale)
-
-    def set_theme(self, theme: str) -> None:
-        """Persist and apply a supported UI theme ('light' or 'dark')."""
-        self._call_on_loop(self._app.set_theme, theme)
-
-    def set_download_recordings(self, enabled: bool) -> None:  # noqa: FBT001
-        """Persist and apply whether Sync downloads RecordingContent items."""
-        self._call_on_loop(self._app.set_download_recordings, enabled)
-
-    def login(self, username: str, password: str) -> None:
-        """Start an async login attempt on the active LoginFrame."""
-        self._dispatch_frame_async(
-            LoginFrame, lambda frame: frame.do_login(username, password)
-        )
-
-    def submit_mfa(self, code: str) -> None:
-        """Resolve an open MFA prompt with the submitted code."""
-        self._dispatch_frame(LoginFrame, lambda frame: frame.submit_mfa(code))
-
-    def cancel_mfa(self) -> None:
-        """Cancel an open MFA prompt."""
-        self._dispatch_frame(LoginFrame, lambda frame: frame.cancel_mfa())
-
-    def browse_folder(self) -> str:
-        """Open a folder picker off-loop and apply the selection on app.loop."""
-
-        def _snapshot() -> tuple[SyncFrame, bool, str] | None:
-            frame = self._app.active_frame
-            if not isinstance(frame, SyncFrame):
-                return None
-            return frame, frame.has_active_tasks, frame.folder_path
-
-        snap = self._call_sync_on_loop(_snapshot, default=None)
-        if snap is None:
-            return ""
-        frame, has_active_tasks, folder_path = snap
-        if has_active_tasks:
-            return folder_path
-        chosen = self._app.pick_folder()
-
-        def _apply() -> str:
-            if self._app.is_closing or self._app.active_frame is not frame:
-                return ""
-            if chosen and not frame.has_active_tasks:
-                frame.set_folder_path(chosen)
-                return chosen
-            return frame.folder_path
-
-        return self._call_sync_on_loop(_apply, default="")
-
-    def select_in_progress(self) -> None:
-        """Select only in-progress courses on SyncFrame."""
-        self._dispatch_frame(SyncFrame, lambda frame: frame.select_in_progress())
-
-    def clear_selection(self) -> None:
-        """Clear all selected courses on SyncFrame."""
-        self._dispatch_frame(SyncFrame, lambda frame: frame.clear_selection())
-
-    def toggle_course(self, course_id: int | str) -> None:
-        """Toggle selection for ``course_id`` on SyncFrame."""
-        cid = int(course_id)
-        self._dispatch_frame(SyncFrame, lambda frame: frame.toggle_course(cid))
-
-    def toggle_term(self, term: str) -> None:
-        """Tri-state toggle all courses in ``term`` on SyncFrame."""
-        self._dispatch_frame(SyncFrame, lambda frame: frame.toggle_term(term))
-
-    def logout(self) -> None:
-        """Close SyncFrame resources and return to LoginFrame."""
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.do_logout())
-
-    def sync(self) -> None:
-        """Start course synchronization on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.do_sync())
-
-    def sync_course(self, course_id: int | str) -> None:
-        """Start single-course synchronization on SyncFrame."""
-        cid = int(course_id)
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.sync_course(cid))
-
-    def refresh_course(self, course_id: int | str) -> None:
-        """Start fetch-only refresh for a single course on SyncFrame."""
-        cid = int(course_id)
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.refresh_course(cid))
-
-    def download_item(self, file_id: str) -> None:
-        """Start downloading a single file on SyncFrame."""
-        fid = str(file_id)
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.download_item(fid))
-
-    def cancel_sync(self) -> None:
-        """Cancel the active synchronization task on SyncFrame."""
-        self._dispatch_frame(SyncFrame, lambda frame: frame.cancel_sync())
-
-    def retry_load(self) -> None:
-        """Retry startup course loading on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, lambda frame: frame.retry_load())
-
-    def open_file(self, file_id: str) -> None:
-        """Open a downloaded file in the native OS default application."""
-        self._dispatch_frame(SyncFrame, lambda frame: frame.open_file(file_id))
-
-
-class MainApp:
+class MainApp:  # pylint: disable=too-many-public-methods
     """Root application coordinator managing LoginFrame, SyncFrame, and WebView."""
 
-    def __init__(self, config: SyncConfig, window: Any | None = None) -> None:  # noqa: ANN401
-        """Initialize event loop, auth service, and initial frame."""
+    def __init__(
+        self,
+        auth: AuthService,
+        sync_service_factory: SyncServiceFactory,
+        options: AppOptions,
+        window: Any | None = None,  # noqa: ANN401
+        platform: PlatformHost | None = None,
+    ) -> None:
+        """Initialize event loop, injected services, and initial frame."""
         self.loop = asyncio.new_event_loop()
-        self.config = config
-        self._preferences: Preferences = load_preferences(self.config.preferences_file)
-        self.auth = create_auth_service(self.config)
+        self.auth = auth
+        self._deps = _AppDeps(
+            sync_service_factory=sync_service_factory,
+            options=options,
+            platform=platform or NativePlatformHost(),
+        )
+        self._preferences: Preferences = load_preferences(options.preferences_file)
         self._bridge = WebViewBridge(self.loop, self.get_state, window=window)
         self._frame: AppFrame | None = None
         self._closing = False
@@ -371,7 +178,7 @@ class MainApp:
         if download_recordings is not None:
             updated = replace(updated, download_recordings=download_recordings)
         self._preferences = updated
-        save_preferences(self.config.preferences_file, self._preferences)
+        save_preferences(self._deps.options.preferences_file, self._preferences)
 
     def set_locale(self, locale: str) -> None:
         """Persist and apply a supported UI locale, ignoring invalid values."""
@@ -413,59 +220,15 @@ class MainApp:
 
     def pick_folder(self) -> str:
         """Open a desktop folder dialog or return the Android Downloads fallback."""
-        if (
-            is_android()
-            or self.window is None
-            or not hasattr(self.window, "create_file_dialog")
-        ):
-            return str(
-                Path(os.environ.get("EXTERNAL_STORAGE", "/storage/emulated/0"))
-                / "Download"
-                / "idat-sync"
-            )
-        initial_dir = str(Path.home())
-        if self.sync_folder:
-            try:
-                if Path(self.sync_folder).is_dir():
-                    initial_dir = self.sync_folder
-            except OSError:
-                pass
-        selected = self.window.create_file_dialog(
-            _folder_dialog_type(),
-            directory=initial_dir,
-        )
-        if not selected:
-            return ""
-        return selected[0] if isinstance(selected, (list, tuple)) else str(selected)
+        return self._deps.platform.pick_folder(self.window, self.sync_folder)
 
     def open_path(self, path: Path) -> None:
         """Launch ``path`` in the native OS default application."""
-        if is_android():
-            try:
-                jnius = importlib.import_module("jnius")
-                activity = jnius.autoclass("org.kivy.android.PythonActivity").mActivity
-                java_file = jnius.autoclass("java.io.File")(str(path))
-                file_provider = jnius.autoclass("androidx.core.content.FileProvider")
-                uri = file_provider.getUriForFile(
-                    activity,
-                    f"{activity.getPackageName()}.fileprovider",
-                    java_file,
-                )
-                intent_cls = jnius.autoclass("android.content.Intent")
-                intent = intent_cls(intent_cls.ACTION_VIEW)
-                mime_type = mimetypes.guess_type(path.name)[0] or "*/*"
-                intent.setDataAndType(uri, mime_type)
-                intent.addFlags(intent_cls.FLAG_GRANT_READ_URI_PERMISSION)
-                activity.startActivity(intent)
-            except Exception as exc:
-                raise OSError(str(exc)) from exc
-            return
-        if sys.platform == "win32":
-            os.startfile(str(path))  # noqa: S606
-        elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(path)])  # noqa: S603, S607  # pylint: disable=consider-using-with
-        else:
-            subprocess.Popen(["xdg-open", str(path)])  # noqa: S603, S607  # pylint: disable=consider-using-with
+        self._deps.platform.open_path(path)
+
+    def check_sync_folder(self, path: Path) -> bool:
+        """Return whether ``path`` is an accessible sync directory."""
+        return self._deps.platform.check_sync_folder(path)
 
     def switch_to_sync(self) -> None:
         """Switch the active view to SyncFrame when Credentials exist."""
@@ -473,8 +236,9 @@ class MainApp:
             frame = SyncFrame(
                 self,
                 credentials=credentials,
-                config=self.config,
+                sync_service_factory=self._deps.sync_service_factory,
                 folder_path=self.sync_folder,
+                log_file_name=self._deps.options.log_file_name,
             )
             self._frame = frame
             self.push_state()
@@ -535,8 +299,8 @@ class MainApp:
             if self._bridge.window is None:
                 self._bridge.window = webview.create_window(
                     "IDAT Sync",
-                    html=load_ui_html(theme=self.theme),
-                    js_api=_JsApi(self),
+                    html=load_ui_html(theme=self.theme, platform=self._deps.platform),
+                    js_api=JsApi(self),
                     width=1100,
                     height=720,
                     min_size=(400, 500),
@@ -546,7 +310,7 @@ class MainApp:
                 asyncio.run_coroutine_threadsafe(
                     self._frame.load_idat_sync(self._frame.credentials), self.loop
                 )
-            _start_webview(webview)
+            _start_webview(webview, self._deps.platform)
         finally:
             self._bridge.close()
             self._on_window_closing()
@@ -557,4 +321,4 @@ class MainApp:
                 self.loop.close()
 
 
-__all__ = ["AppFrame", "MainApp", "load_ui_html"]
+__all__ = ["AppFrame", "AppOptions", "MainApp", "SyncServiceFactory", "load_ui_html"]

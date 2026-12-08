@@ -38,6 +38,8 @@ from idat_sync.domain.course import Course
 from idat_sync.domain.path_utils import safe_filename
 from idat_sync.domain.sync import ContentSyncState
 from idat_sync.ui import app as app_module
+from idat_sync.ui import js_api as js_api_module
+from idat_sync.ui.base import SyncHost
 from idat_sync.ui.course_tree import CourseTree, RowStatus
 from idat_sync.ui.error_format import (
     format_ui_error,
@@ -54,6 +56,7 @@ from idat_sync.ui.preferences import (
     save_preferences,
 )
 from idat_sync.ui.sync_frame import SyncFrame
+from tests.ui_helpers import make_test_main_app
 
 if TYPE_CHECKING:
     from idat_sync.application.ports import Credentials
@@ -249,7 +252,7 @@ class TestPreferences(unittest.TestCase):
 
 
 class TestLocalePreferences(unittest.TestCase):
-    """Test file-backed locale persistence on MainApp, _JsApi, and preferences."""
+    """Test file-backed locale persistence on MainApp, JsApi, and preferences."""
 
     def _make_config(self, root: Path) -> SyncConfig:
         return SyncConfig(
@@ -259,7 +262,7 @@ class TestLocalePreferences(unittest.TestCase):
         )
 
     def _make_app(self, cfg: SyncConfig, window: Any = None) -> app_module.MainApp:
-        app = app_module.MainApp(cfg, window=window)
+        app = make_test_main_app(cfg, window=window)
         self.addCleanup(app.loop.close)
         return app
 
@@ -275,7 +278,7 @@ class TestLocalePreferences(unittest.TestCase):
             assert app.get_state()["download_recordings"] is True
 
     def test_persist_and_reload_valid_locale(self):
-        """Persist 'es' via _JsApi.set_locale and reload it in a new MainApp."""
+        """Persist 'es' via JsApi.set_locale and reload it in a new MainApp."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
@@ -283,7 +286,7 @@ class TestLocalePreferences(unittest.TestCase):
             assert not app.get_state()["locale"]
             window.reset_mock()
 
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             js_api.set_locale("es")
 
             assert app.get_state()["locale"] == "es"
@@ -340,14 +343,14 @@ class TestLocalePreferences(unittest.TestCase):
             window.evaluate_js.assert_not_called()
 
     def test_persist_and_reload_theme_and_sync_folder(self):
-        """Persist theme via _JsApi.set_theme and sync_folder via set_sync_folder."""
+        """Persist theme via JsApi.set_theme and sync_folder via set_sync_folder."""
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = self._make_config(Path(tmpdir))
             window = MagicMock()
             app = self._make_app(cfg, window=window)
             window.reset_mock()
 
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             js_api.set_locale("es")
             js_api.set_theme("dark")
             js_api.set_download_recordings(False)
@@ -543,14 +546,24 @@ class TestUiErrorMessages(unittest.TestCase):
 class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-public-methods
     """Test additive status_msg and error_msg through public SyncFrame seams."""
 
-    def _make_frame(self, tmpdir: str) -> tuple[SyncFrame, MagicMock]:
-        app = MagicMock(spec=app_module.MainApp)
-        cfg = SyncConfig(
-            session_file=Path(tmpdir) / "session.json",
-            preferences_file=Path(tmpdir) / "preferences.json",
-            log_file=Path(tmpdir) / "log.err",
-        )
-        return SyncFrame(app, _CREDS, cfg), app
+    def _make_frame(
+        self,
+        tmpdir: str,
+        *,
+        factory: Any = None,
+    ) -> tuple[SyncFrame, MagicMock]:
+        app = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+        app.check_sync_folder.side_effect = lambda path: path.is_dir()
+
+        def _open_path(path: Path) -> None:
+            if not path.is_file():
+                raise FileNotFoundError(path)
+
+        app.open_path.side_effect = _open_path
+        del tmpdir
+        return SyncFrame(
+            app, _CREDS, factory or AsyncMock(), log_file_name="log.err"
+        ), app
 
     def _make_service(
         self,
@@ -567,17 +580,13 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_initial_and_loaded_courses_emit_status_msg(self):
         """SyncFrame emits loading_courses initially and loaded_courses after load."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
+            service = self._make_service([Course(id=1, name="Course 1")])
+            frame, _ = self._make_frame(tmpdir, factory=AsyncMock(return_value=service))
             init_state = frame.to_dict()
             assert init_state["status"] == "Loading courses..."
             assert init_state["status_msg"] == {"code": "loading_courses"}
 
-            service = self._make_service([Course(id=1, name="Course 1")])
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
+            asyncio.run(frame.load_idat_sync(_CREDS))
 
             loaded = frame.to_dict()
             assert loaded["status"] == "Loaded 1 courses."
@@ -589,13 +598,9 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_load_error_composes_with_log_hint_and_sync_error(self):
         """load_idat_sync composes recursive with_log_hint and sync_error messages."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             err = RemoteServiceError("boom", service="Moodle", status_code=500)
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(side_effect=err),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
+            frame, _ = self._make_frame(tmpdir, factory=AsyncMock(side_effect=err))
+            asyncio.run(frame.load_idat_sync(_CREDS))
 
             state = frame.to_dict()
             expected_err = "Moodle error (HTTP 500). Check log.err for details."
@@ -620,13 +625,9 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_credentials_expired_emits_credentials_expired_status(self):
         """CredentialsExpiredError emits credentials_expired_status without log hint."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             err = CredentialsExpiredError("expired", service="Moodle")
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(side_effect=err),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
+            frame, _ = self._make_frame(tmpdir, factory=AsyncMock(side_effect=err))
+            asyncio.run(frame.load_idat_sync(_CREDS))
 
             state = frame.to_dict()
             assert state["auth_expired"] is True
@@ -641,14 +642,10 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_clean_sync_emits_lifecycle_status_msgs_and_sync_done(self):
         """do_sync emits starting_sync, fetching_course, downloading_file, sync_done."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, app = self._make_frame(tmpdir)
             course = Course(id=1, name="Algorithms")
             target = Path(tmpdir) / "Algorithms" / "notes.pdf"
 
             observed_status_msgs: list[dict[str, Any] | None] = []
-            app.push_state.side_effect = lambda: observed_status_msgs.append(
-                frame.to_dict()["status_msg"]
-            )
 
             async def clean_sync(_root, _courses, **_kwargs):
                 yield CourseSyncStarted(course, Path(tmpdir) / course.name)
@@ -659,14 +656,16 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 yield CourseSyncCompleted(course=course, error=None)
 
             service = self._make_service([course], clean_sync)
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(tmpdir)
-                observed_status_msgs.clear()
-                asyncio.run(frame.do_sync())
+            frame, app = self._make_frame(
+                tmpdir, factory=AsyncMock(return_value=service)
+            )
+            app.push_state.side_effect = lambda: observed_status_msgs.append(
+                frame.to_dict()["status_msg"]
+            )
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(tmpdir)
+            observed_status_msgs.clear()
+            asyncio.run(frame.do_sync())
 
             assert {"code": "starting_sync"} in observed_status_msgs
             assert {
@@ -687,7 +686,6 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     ):
         """TaskDownloadFailed populates error_msg on tree, activity, and summary."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             course = Course(id=1, name="Course 1")
             target = Path(tmpdir) / "file.pdf"
             dl_err = FileSystemError("disk full", operation="write")
@@ -701,13 +699,10 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 yield CourseSyncCompleted(course=course, error=dl_err)
 
             service = self._make_service([course], failing_sync)
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(tmpdir)
-                asyncio.run(frame.do_sync())
+            frame, _ = self._make_frame(tmpdir, factory=AsyncMock(return_value=service))
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(tmpdir)
+            asyncio.run(frame.do_sync())
 
             state = frame.to_dict()
             failed = state["activity"]["failed"]
@@ -734,7 +729,6 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
 
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
-                frame, _ = self._make_frame(tmpdir)
                 course = Course(id=1, name="Course 1")
                 started = asyncio.Event()
 
@@ -744,16 +738,15 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                     yield  # pragma: no cover
 
                 service = self._make_service([course], slow_sync)
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    new=AsyncMock(return_value=service),
-                ):
-                    await frame.load_idat_sync(_CREDS)
-                    frame.set_folder_path(tmpdir)
-                    task = asyncio.create_task(frame.do_sync())
-                    await asyncio.wait_for(started.wait(), timeout=2.0)
-                    frame.cancel_sync()
-                    await task
+                frame, _ = self._make_frame(
+                    tmpdir, factory=AsyncMock(return_value=service)
+                )
+                await frame.load_idat_sync(_CREDS)
+                frame.set_folder_path(tmpdir)
+                task = asyncio.create_task(frame.do_sync())
+                await asyncio.wait_for(started.wait(), timeout=2.0)
+                frame.cancel_sync()
+                await task
 
                 state = frame.to_dict()
                 assert state["status"] == "Sync cancelled."
@@ -764,7 +757,6 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_open_file_oserror_emits_open_file_error_msg(self):
         """open_file failure emits open_file_error error_msg alongside English error."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             course = Course(id=1, name="Course 1")
             target = Path(tmpdir) / "missing.pdf"
 
@@ -777,13 +769,10 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 yield CourseSyncCompleted(course=course, error=None)
 
             service = self._make_service([course], done_sync)
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(tmpdir)
-                asyncio.run(frame.do_sync())
+            frame, _ = self._make_frame(tmpdir, factory=AsyncMock(return_value=service))
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(tmpdir)
+            asyncio.run(frame.do_sync())
 
             file_id = frame.to_dict()["courses"][0]["children"][0]["id"]
             frame.open_file(file_id)
@@ -812,58 +801,54 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 log_file=root / "log.err",
             )
             cfg.session_file.write_text(json.dumps(_CREDS), encoding="utf-8")
-            app = app_module.MainApp(cfg, window=MagicMock())
+            app = make_test_main_app(cfg, window=MagicMock())
             self.addCleanup(app.loop.close)
 
             missing = root / "deleted_cursos"
             service, sync_calls = self._make_tracked_sync_service()
-            frame = SyncFrame(app, _CREDS, cfg)
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(str(missing))
-                rows_before = frame.to_dict()["courses"]
+            frame = SyncFrame(
+                app,
+                _CREDS,
+                AsyncMock(return_value=service),
+                log_file_name=cfg.log_file.name,
+            )
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(str(missing))
+            rows_before = frame.to_dict()["courses"]
 
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
-                    asyncio.run(frame.do_sync())
-                    assert not sync_calls
-                    assert not missing.exists()
-                    assert frame.to_dict()["courses"] == rows_before
-                    assert (
-                        frame.error
-                        == "Could not access local folder. Check log.err for details."
-                    )
-                    assert frame.error_msg == {
-                        "code": "with_log_hint",
-                        "params": {"log_file": "log.err"},
-                        "cause": {"code": "fs_read_error"},
-                    }
+            asyncio.run(frame.do_sync())
+            assert not sync_calls
+            assert not missing.exists()
+            assert frame.to_dict()["courses"] == rows_before
+            assert (
+                frame.error
+                == "Could not access local folder. Check log.err for details."
+            )
+            assert frame.error_msg == {
+                "code": "with_log_hint",
+                "params": {"log_file": "log.err"},
+                "cause": {"code": "fs_read_error"},
+            }
 
-                    asyncio.run(frame.sync_course(1))
-                    assert not sync_calls
-                    assert frame.folder_path == str(missing)
-                    assert json.loads(cfg.preferences_file.read_text(encoding="utf-8"))[
-                        "sync_folder"
-                    ] == str(missing)
+            asyncio.run(frame.sync_course(1))
+            assert not sync_calls
+            assert frame.folder_path == str(missing)
+            assert json.loads(cfg.preferences_file.read_text(encoding="utf-8"))[
+                "sync_folder"
+            ] == str(missing)
 
     def test_desktop_sync_fails_fast_on_is_dir_oserror(self):
         """Desktop pre-check catches OSError from Path.is_dir() and fails fast."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             service, sync_calls = self._make_tracked_sync_service()
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(tmpdir)
-                with (
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                    patch.object(Path, "is_dir", side_effect=OSError("unmounted")),
-                ):
-                    asyncio.run(frame.do_sync())
+            frame, app = self._make_frame(
+                tmpdir, factory=AsyncMock(return_value=service)
+            )
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(tmpdir)
+            app.check_sync_folder.side_effect = None
+            app.check_sync_folder.return_value = False
+            asyncio.run(frame.do_sync())
             assert not sync_calls
             assert frame.error_msg == {
                 "code": "with_log_hint",
@@ -874,16 +859,15 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_android_sync_skips_missing_folder_precheck(self):
         """Android skips desktop is_dir() pre-check and proceeds to sync_courses()."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            frame, _ = self._make_frame(tmpdir)
             service, sync_calls = self._make_tracked_sync_service()
-            with patch(
-                "idat_sync.ui.sync_frame.create_sync_service",
-                new=AsyncMock(return_value=service),
-            ):
-                asyncio.run(frame.load_idat_sync(_CREDS))
-                frame.set_folder_path(str(Path(tmpdir) / "Download" / "idat-sync"))
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=True):
-                    asyncio.run(frame.do_sync())
+            frame, app = self._make_frame(
+                tmpdir, factory=AsyncMock(return_value=service)
+            )
+            asyncio.run(frame.load_idat_sync(_CREDS))
+            frame.set_folder_path(str(Path(tmpdir) / "Download" / "idat-sync"))
+            app.check_sync_folder.side_effect = None
+            app.check_sync_folder.return_value = True
+            asyncio.run(frame.do_sync())
             assert len(sync_calls) == 1
             assert not frame.error
 
@@ -892,34 +876,29 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
 
         async def exercise() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
-                frame, _ = self._make_frame(tmpdir)
                 service, sync_calls = self._make_tracked_sync_service()
                 entered = asyncio.Event()
                 release = asyncio.Event()
                 loop = asyncio.get_running_loop()
 
-                def slow_is_dir(_self: Path) -> bool:
+                def slow_check(_path: Path) -> bool:
                     loop.call_soon_threadsafe(entered.set)
                     fut = asyncio.run_coroutine_threadsafe(release.wait(), loop)
                     fut.result(timeout=2.0)
                     return True
 
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    new=AsyncMock(return_value=service),
-                ):
-                    await frame.load_idat_sync(_CREDS)
-                    frame.set_folder_path(tmpdir)
-                    with (
-                        patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                        patch.object(Path, "is_dir", slow_is_dir),
-                    ):
-                        first = asyncio.create_task(frame.do_sync())
-                        await asyncio.wait_for(entered.wait(), timeout=2.0)
-                        second = asyncio.create_task(frame.do_sync())
-                        await asyncio.sleep(0)
-                        release.set()
-                        await asyncio.gather(first, second)
+                frame, app = self._make_frame(
+                    tmpdir, factory=AsyncMock(return_value=service)
+                )
+                await frame.load_idat_sync(_CREDS)
+                frame.set_folder_path(tmpdir)
+                app.check_sync_folder.side_effect = slow_check
+                first = asyncio.create_task(frame.do_sync())
+                await asyncio.wait_for(entered.wait(), timeout=2.0)
+                second = asyncio.create_task(frame.do_sync())
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.gather(first, second)
 
                 assert len(sync_calls) == 1
 
@@ -958,7 +937,7 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
             assert rows_after[0]["status"] == RowStatus.IDLE
             assert tree.resolve_openable_file(file_row["id"]) is None
 
-    def test_sync_frame_local_scan_on_load_and_folder_switch(self):  # pylint: disable=too-many-statements
+    def test_sync_frame_local_scan_on_load_and_folder_switch(self):
         """SyncFrame scans local courses on load/switch and drops stale scans."""
 
         async def exercise():  # pylint: disable=too-many-locals
@@ -989,23 +968,19 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.aclose = AsyncMock()
 
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=MagicMock(spec=SyncHost, loop=None, download_recordings=True),
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
                     folder_path=str(root1),
                 )
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    AsyncMock(return_value=mock_sync),
-                ):
-                    load_task = asyncio.create_task(frame.load_idat_sync(MagicMock()))
-                    await asyncio.sleep(0)
-                    # Switch folder while first scan is still in flight
-                    frame.set_folder_path(str(root2))
-                    await asyncio.sleep(0)
-                    gate.set()
-                    await load_task
-                    await asyncio.sleep(0)
+                load_task = asyncio.create_task(frame.load_idat_sync(MagicMock()))
+                await asyncio.sleep(0)
+                # Switch folder while first scan is still in flight
+                frame.set_folder_path(str(root2))
+                await asyncio.sleep(0)
+                gate.set()
+                await load_task
+                await asyncio.sleep(0)
 
                 assert cleared == [True]
                 rows = frame.course_tree.to_dict()
@@ -1080,32 +1055,27 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.fetch_course_contents = fake_fetch
                 mock_sync.aclose = AsyncMock()
 
+                host = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                host.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=host,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
                     folder_path=tmp,
                 )
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        AsyncMock(return_value=mock_sync),
-                    ),
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                ):
-                    await frame.load_idat_sync(MagicMock())
-                    t1 = asyncio.create_task(frame.refresh_course(1))
-                    await asyncio.wait_for(entered.wait(), timeout=2.0)
-                    assert frame.can_sync is False
-                    assert frame.has_active_tasks is True
-                    # Duplicate refresh on course 1 ignored; course 2 runs concurrently
-                    await frame.refresh_course(1)
-                    await frame.refresh_course(2)
-                    assert set(fetch_calls) == {1, 2}
-                    gate.set()
-                    await t1
-                    assert frame.can_sync is True
-                    assert frame.has_active_tasks is False
+                await frame.load_idat_sync(MagicMock())
+                t1 = asyncio.create_task(frame.refresh_course(1))
+                await asyncio.wait_for(entered.wait(), timeout=2.0)
+                assert frame.can_sync is False
+                assert frame.has_active_tasks is True
+                # Duplicate refresh on course 1 ignored; course 2 runs concurrently
+                await frame.refresh_course(1)
+                await frame.refresh_course(2)
+                assert set(fetch_calls) == {1, 2}
+                gate.set()
+                await t1
+                assert frame.can_sync is True
+                assert frame.has_active_tasks is False
                 await frame.aclose()
 
         asyncio.run(exercise())
@@ -1167,41 +1137,34 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.download_item = fake_dl
                 mock_sync.aclose = AsyncMock()
 
+                host = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                host.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=host,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
                     folder_path=tmp,
                 )
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        AsyncMock(return_value=mock_sync),
-                    ),
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                ):
-                    await frame.load_idat_sync(MagicMock())
-                    frame.course_tree.start_refresh(1, cdir)
-                    frame.course_tree.add_refreshed_file(1, p1, ContentSyncState.NEW)
-                    frame.course_tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
-                    frame.course_tree.finish_refresh(1)
-                    files = {
-                        f["name"]: f["id"]
-                        for f in frame.course_tree.to_dict()[0]["children"][0][
-                            "children"
-                        ]
-                    }
-                    state = frame.to_dict()
-                    assert state["can_download"] is True
-                    assert state["has_active_tasks"] is False
-                    assert state["refreshing_course_ids"] == []
-                    assert state["bulk_sync_course_ids"] == []
+                await frame.load_idat_sync(MagicMock())
+                frame.course_tree.start_refresh(1, cdir)
+                frame.course_tree.add_refreshed_file(1, p1, ContentSyncState.NEW)
+                frame.course_tree.add_refreshed_file(1, p2, ContentSyncState.NEW)
+                frame.course_tree.finish_refresh(1)
+                files = {
+                    f["name"]: f["id"]
+                    for f in frame.course_tree.to_dict()[0]["children"][0]["children"]
+                }
+                state = frame.to_dict()
+                assert state["can_download"] is True
+                assert state["has_active_tasks"] is False
+                assert state["refreshing_course_ids"] == []
+                assert state["bulk_sync_course_ids"] == []
 
-                    await asyncio.gather(
-                        frame.download_item(files["a.pdf"]),
-                        frame.download_item(files["b.pdf"]),
-                    )
-                    assert not frame.error
+                await asyncio.gather(
+                    frame.download_item(files["a.pdf"]),
+                    frame.download_item(files["b.pdf"]),
+                )
+                assert not frame.error
                 await frame.aclose()
 
         asyncio.run(exercise())
@@ -1282,51 +1245,47 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.download_item = fake_dl
                 mock_sync.aclose = AsyncMock()
 
-                app = MagicMock()
-                cfg = MagicMock()
-                cfg.log_file = Path("idat_sync.log")
+                app = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                app.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=app, credentials=MagicMock(), config=cfg, folder_path=tmp
+                    app=app,
+                    credentials=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
+                    folder_path=tmp,
+                    log_file_name="idat_sync.log",
                 )
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        AsyncMock(return_value=mock_sync),
-                    ),
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                ):
-                    await frame.load_idat_sync(MagicMock())
-                    # FileSystemError during local scan is silently ignored
-                    assert not frame.error
-                    assert frame.in_progress_ids == {1, 2}
+                await frame.load_idat_sync(MagicMock())
+                # FileSystemError during local scan is silently ignored
+                assert not frame.error
+                assert frame.in_progress_ids == {1, 2}
 
-                    # Pre-populate Course B to test download_item during Course A sync
-                    frame.course_tree.start_refresh(2, c2_dir)
-                    frame.course_tree.add_refreshed_file(2, p2, ContentSyncState.NEW)
-                    frame.course_tree.finish_refresh(2)
-                    p2_id = frame.course_tree.to_dict()[1]["children"][0]["id"]
+                # Pre-populate Course B to test download_item during Course A sync
+                frame.course_tree.start_refresh(2, c2_dir)
+                frame.course_tree.add_refreshed_file(2, p2, ContentSyncState.NEW)
+                frame.course_tree.finish_refresh(2)
+                p2_id = frame.course_tree.to_dict()[1]["children"][0]["id"]
 
-                    sync_task = asyncio.create_task(frame.sync_course(1))
-                    await asyncio.wait_for(sync_entered.wait(), timeout=2.0)
-                    assert frame.to_dict()["bulk_sync_course_ids"] == [1]
+                sync_task = asyncio.create_task(frame.sync_course(1))
+                await asyncio.wait_for(sync_entered.wait(), timeout=2.0)
+                assert frame.to_dict()["bulk_sync_course_ids"] == [1]
 
-                    # Course A refresh blocked; Course B download & refresh allowed
-                    await frame.refresh_course(1)
-                    assert not refreshed
-                    await frame.download_item(p2_id)
-                    app.push_progress.assert_called_once()
-                    await frame.refresh_course(2)
-                    assert refreshed == [2]
-                    assert frame.error_msg is not None
-                    assert frame.error_msg["code"] == "with_log_hint"
+                # Course A refresh blocked; Course B download & refresh allowed
+                await frame.refresh_course(1)
+                assert not refreshed
+                await frame.download_item(p2_id)
+                app.push_progress.assert_called_once()
+                await frame.refresh_course(2)
+                assert refreshed == [2]
+                assert frame.error_msg is not None
+                assert frame.error_msg["code"] == "with_log_hint"
 
-                    # do_logout is blocked while has_active_tasks is True
-                    await frame.do_logout()
-                    app.switch_to_login.assert_not_called()
+                # do_logout is blocked while has_active_tasks is True
+                await frame.do_logout()
+                app.switch_to_login.assert_not_called()
 
-                    sync_release.set()
-                    await sync_task
-                    assert frame.to_dict()["bulk_sync_course_ids"] == []
+                sync_release.set()
+                await sync_task
+                assert frame.to_dict()["bulk_sync_course_ids"] == []
                 await frame.aclose()
 
         asyncio.run(exercise())
@@ -1334,7 +1293,7 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
     def test_sync_frame_credentials_expired_global_abort_and_aclose(self):  # pylint: disable=too-many-statements
         """CredentialsExpiredError cancels sibling tasks and sets formatted error."""
 
-        async def exercise():
+        async def exercise():  # pylint: disable=too-many-statements
             with tempfile.TemporaryDirectory() as tmp:
                 c1 = Course(id=1, name="Algebra")
                 c2 = Course(id=2, name="Calculo")
@@ -1360,29 +1319,24 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.fetch_course_contents = fake_fetch
                 mock_sync.aclose = AsyncMock()
 
+                host = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                host.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=host,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
                     folder_path=tmp,
                 )
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        AsyncMock(return_value=mock_sync),
-                    ),
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                ):
-                    await frame.load_idat_sync(MagicMock())
-                    t1 = asyncio.create_task(frame.refresh_course(1))
-                    await asyncio.wait_for(c1_entered.wait(), timeout=2.0)
-                    await frame.refresh_course(2)
-                    with self.assertRaises(asyncio.CancelledError):
-                        await t1
-                    assert c1_cancelled is True
-                    assert frame.auth_expired is True
-                    assert frame.error_msg is not None
-                    assert frame.error_msg["code"] == "credentials_expired"
+                await frame.load_idat_sync(MagicMock())
+                t1 = asyncio.create_task(frame.refresh_course(1))
+                await asyncio.wait_for(c1_entered.wait(), timeout=2.0)
+                await frame.refresh_course(2)
+                with self.assertRaises(asyncio.CancelledError):
+                    await t1
+                assert c1_cancelled is True
+                assert frame.auth_expired is True
+                assert frame.error_msg is not None
+                assert frame.error_msg["code"] == "credentials_expired"
                 await frame.aclose()
 
         asyncio.run(exercise())
@@ -1415,16 +1369,17 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.sync_courses = fake_sync_courses
                 mock_sync.aclose = AsyncMock()
 
+                host = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                host.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=host,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(),
                     folder_path=tmp,
                 )
                 frame.idat_sync = mock_sync
                 frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
-                    await frame.sync_course(1)
+                await frame.sync_course(1)
 
                 assert (
                     after_dl_status["status"] == "Fetching contents for Interfaces 3..."
@@ -1461,40 +1416,35 @@ class TestSyncFrameMessages(unittest.TestCase):  # pylint: disable=too-many-publ
                 mock_sync.fetch_course_contents = fake_fetch
                 mock_sync.aclose = AsyncMock()
 
+                host = MagicMock(spec=SyncHost, loop=None, download_recordings=True)
+                host.check_sync_folder.return_value = True
                 frame = SyncFrame(
-                    app=MagicMock(),
+                    app=host,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(return_value=mock_sync),
                     folder_path=tmp,
                 )
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        AsyncMock(return_value=mock_sync),
-                    ),
-                    patch("idat_sync.ui.sync_frame.is_android", return_value=False),
-                ):
-                    await frame.load_idat_sync(MagicMock())
-                    t1 = asyncio.create_task(frame.refresh_course(1))
-                    await asyncio.wait_for(c1_started.wait(), timeout=2.0)
-                    assert frame.status == "Fetching contents for Algebra..."
-                    assert frame.status_msg == {
-                        "code": "fetching_course",
-                        "params": {"course": "Algebra"},
-                    }
+                await frame.load_idat_sync(MagicMock())
+                t1 = asyncio.create_task(frame.refresh_course(1))
+                await asyncio.wait_for(c1_started.wait(), timeout=2.0)
+                assert frame.status == "Fetching contents for Algebra..."
+                assert frame.status_msg == {
+                    "code": "fetching_course",
+                    "params": {"course": "Algebra"},
+                }
 
-                    # Course 2 finishes while course 1 is still refreshing
-                    await frame.refresh_course(2)
-                    assert frame.status == "Fetching contents for Algebra..."
-                    assert frame.status_msg == {
-                        "code": "fetching_course",
-                        "params": {"course": "Algebra"},
-                    }
+                # Course 2 finishes while course 1 is still refreshing
+                await frame.refresh_course(2)
+                assert frame.status == "Fetching contents for Algebra..."
+                assert frame.status_msg == {
+                    "code": "fetching_course",
+                    "params": {"course": "Algebra"},
+                }
 
-                    c1_release.set()
-                    await t1
-                    assert not frame.status
-                    assert frame.status_msg is None
+                c1_release.set()
+                await t1
+                assert not frame.status
+                assert frame.status_msg is None
                 await frame.aclose()
 
         asyncio.run(exercise())
@@ -1612,19 +1562,18 @@ class TestSyncFrameDownloadRecordings(unittest.TestCase):
                 mock_sync.download_item = fake_download_item
                 mock_sync.aclose = AsyncMock()
 
-                app = MagicMock()
-                app.download_recordings = False
+                app = MagicMock(spec=SyncHost, loop=None, download_recordings=False)
+                app.check_sync_folder.return_value = True
                 frame = SyncFrame(
                     app=app,
                     credentials=MagicMock(),
-                    config=MagicMock(),
+                    sync_service_factory=AsyncMock(),
                     folder_path=tmp,
                 )
                 frame.idat_sync = mock_sync
                 frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
 
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
-                    await frame.do_sync()
+                await frame.do_sync()
 
                 assert seen_flags == [False]
                 activity = frame.course_tree.activity_to_dict()
@@ -1649,25 +1598,10 @@ class TestSyncFrameDownloadRecordings(unittest.TestCase):
 
                 # Next sync_course picks up updated app.download_recordings (True)
                 mid_sync_toggled = True
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
-                    await frame.sync_course(1)
+                await frame.sync_course(1)
                 assert seen_flags == [False, True]
 
-                # When app is None, defaults to True
-                frame_no_app = SyncFrame(
-                    app=None,
-                    credentials=MagicMock(),
-                    config=MagicMock(),
-                    folder_path=tmp,
-                )
-                frame_no_app.idat_sync = mock_sync
-                frame_no_app._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
-                with patch("idat_sync.ui.sync_frame.is_android", return_value=False):
-                    await frame_no_app.sync_course(1)
-                assert seen_flags == [False, True, True]
-
                 await frame.aclose()
-                await frame_no_app.aclose()
 
         asyncio.run(exercise())
 

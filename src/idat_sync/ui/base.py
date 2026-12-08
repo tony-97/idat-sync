@@ -4,10 +4,44 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
+    from pathlib import Path
+
+
+class SyncHost(Protocol):
+    """Host contract required by :class:`SyncFrame`."""
+
+    @property
+    def loop(self) -> asyncio.AbstractEventLoop | None:
+        """Event loop used to schedule background scans, if any."""
+
+    @property
+    def download_recordings(self) -> bool:
+        """Whether synchronization includes recording downloads."""
+
+    def push_state(self) -> None:
+        """Push the current serialized UI state to any attached WebView."""
+
+    def push_progress(self, payload: dict[str, Any]) -> None:
+        """Push a targeted per-file progress payload to any attached WebView."""
+
+    def pick_folder(self) -> str:
+        """Open a folder picker or return the platform default directory."""
+
+    def set_sync_folder(self, path: str) -> None:
+        """Persist the selected local sync directory."""
+
+    def open_path(self, path: Path) -> None:
+        """Open ``path`` in the native OS default application."""
+
+    def check_sync_folder(self, path: Path) -> bool:
+        """Return whether ``path`` is an accessible sync directory."""
+
+    def switch_to_login(self) -> None:
+        """Transition the UI back to the login view."""
 
 
 class AppFrame:

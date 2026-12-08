@@ -1071,8 +1071,12 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert isinstance(auth_service.credential_store, JsonCredentialStore)
         assert auth_service.credential_store.credentials_file == credentials_path
 
-        assert "config" in inspect.signature(MainApp.__init__).parameters
-        assert "config" in inspect.signature(SyncFrame.__init__).parameters
+        assert {"auth", "sync_service_factory", "options", "platform"}.issubset(
+            inspect.signature(MainApp.__init__).parameters
+        )
+        assert {"sync_service_factory", "log_file_name"}.issubset(
+            inspect.signature(SyncFrame.__init__).parameters
+        )
         assert "auth" in inspect.signature(LoginFrame.__init__).parameters
 
         ui_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync" / "ui"

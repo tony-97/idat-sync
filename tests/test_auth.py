@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import idat_sync.main as main_module
 import idat_sync.ui as ui_pkg
 import idat_sync.ui.app as app_module
+import idat_sync.ui.js_api as js_api_module
 import idat_sync.ui.sync_frame as sync_frame_mod
 from idat_sync.application import exceptions, ports
 from idat_sync.application.auth_service import AuthService
@@ -47,12 +48,15 @@ from idat_sync.config import WEBVIEW_USER_AGENT, SyncConfig
 from idat_sync.domain.course import Course, CourseSection
 from idat_sync.domain.sync import ContentSyncState
 from idat_sync.infrastructure.credential_store import JsonCredentialStore
-from idat_sync.ui.app import AppFrame, MainApp
+from idat_sync.ui import platform as platform_module
+from idat_sync.ui.app import AppFrame, AppOptions
 from idat_sync.ui.course_tree import CourseTree, RowStatus
 from idat_sync.ui.error_format import format_ui_error
 from idat_sync.ui.login_frame import LoginFrame
+from idat_sync.ui.platform import PlatformHost
 from idat_sync.ui.sync_frame import SyncFrame
 from tests.test_architecture import FORBIDDEN_INNER_LAYER_IMPORTS
+from tests.ui_helpers import make_test_main_app
 
 
 class FakeMoodleTokenPort:  # pylint: disable=too-few-public-methods
@@ -862,6 +866,8 @@ class _SyncStubMaster:  # pylint: disable=too-many-instance-attributes
 
     def __init__(self, window: object | None = None) -> None:
         self.window = window
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.download_recordings = True
         self.switched_to_login = 0
         self.push_count = 0
         self.progress_payloads: list[dict[str, object]] = []
@@ -889,17 +895,23 @@ class _SyncStubMaster:  # pylint: disable=too-many-instance-attributes
         """Record sync folder updates."""
         self.sync_folder = path
 
+    def check_sync_folder(self, path: Path) -> bool:
+        """Return whether ``path`` is an existing directory."""
+        return path.is_dir()
+
     def open_path(self, path: Path) -> None:
-        """Record opened paths or raise a configured OSError."""
+        """Record opened paths or raise a configured OSError / FileNotFoundError."""
         if self.open_error is not None:
             raise self.open_error
+        if not path.is_file():
+            raise FileNotFoundError(path)
         self.opened_paths.append(path)
 
 
 class TestSyncFrame(unittest.TestCase):
     """Tests for pure-Python SyncFrame selection, sync progress, and cancellation."""
 
-    def test_sync_frame_open_file_handles_ready_non_ready_missing_and_os_error(self):  # pylint: disable=too-many-locals,too-many-statements
+    def test_sync_frame_open_file_handles_ready_non_ready_missing_and_os_error(self):  # pylint: disable=too-many-statements
         """Open existing ready files even mid-sync, ignore non-ready, surface errors."""
         with tempfile.TemporaryDirectory() as tmpdir:
             course_dir = Path(tmpdir) / "Course One"
@@ -912,12 +924,15 @@ class TestSyncFrame(unittest.TestCase):
             new_file = course_dir / "S1" / "new.pdf"
 
             master = _SyncStubMaster()
-            config = SyncConfig(session_file=Path(tmpdir) / "session.json")
             creds: Credentials = {
                 "token": "tok",
                 "sharepoint_storage_state": {"cookies": []},
             }
-            frame = SyncFrame(master, credentials=creds, config=config)  # type: ignore[arg-type]
+            frame = SyncFrame(
+                master,
+                credentials=creds,
+                sync_service_factory=AsyncMock(),
+            )
             frame.course_tree.set_courses(
                 [Course(id=1, name="Course One")], selected={1}
             )
@@ -995,7 +1010,22 @@ class TestSyncFrame(unittest.TestCase):
             async def exercise() -> None:  # noqa: PLR0915  # pylint: disable=too-many-statements
                 master = _SyncStubMaster()
                 assert not hasattr(sync_frame_mod, "_TreeProgressListener")
-                frame = SyncFrame(master, creds, config)  # type: ignore[arg-type]
+                attempts = 0
+
+                async def fake_create_sync_service(_credentials):
+                    nonlocal attempts
+                    attempts += 1
+                    if attempts == 1:
+                        raise RemoteServiceError("network offline", is_network=True)
+                    return mock_sync
+
+                mock_factory = AsyncMock(side_effect=fake_create_sync_service)
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    sync_service_factory=mock_factory,
+                    log_file_name=config.log_file.name,
+                )
                 assert not hasattr(frame, "output_text")
                 assert not hasattr(frame, "progress_queue")
                 assert not hasattr(frame, "update_progress")
@@ -1005,14 +1035,6 @@ class TestSyncFrame(unittest.TestCase):
                 mock_sync.list_courses = AsyncMock(
                     return_value=[past_course, current_course]
                 )
-                attempts = 0
-
-                async def fake_create_sync_service(_credentials, _cfg):
-                    nonlocal attempts
-                    attempts += 1
-                    if attempts == 1:
-                        raise RemoteServiceError("network offline", is_network=True)
-                    return mock_sync
 
                 async def fake_sync_courses(root_folder, courses, **_kwargs):
                     assert root_folder == tmpdir
@@ -1048,14 +1070,10 @@ class TestSyncFrame(unittest.TestCase):
 
                 mock_sync.sync_courses.side_effect = fake_sync_courses
 
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    side_effect=fake_create_sync_service,
-                ) as mock_factory:
-                    with self.assertLogs(
-                        "idat_sync.ui.sync_frame", level="ERROR"
-                    ) as load_cm:
-                        await frame.load_idat_sync(creds)
+                with self.assertLogs(
+                    "idat_sync.ui.sync_frame", level="ERROR"
+                ) as load_cm:
+                    await frame.load_idat_sync(creds)
                     assert len(load_cm.output) == 1
                     assert "network offline" in load_cm.output[0]
                     assert frame.idat_sync is None
@@ -1068,92 +1086,92 @@ class TestSyncFrame(unittest.TestCase):
                         f"Check {config.log_file.name} for details."
                     )
 
-                    frame.set_folder_path(tmpdir)
-                    assert frame.can_sync is True
+                frame.set_folder_path(tmpdir)
+                assert frame.can_sync is True
+                await frame.do_sync()
+                assert mock_factory.call_count == 2
+                assert not frame.is_syncing
+                assert frame.error == (
+                    "1 file failed to download. "
+                    f"Check {config.log_file.name} for details."
+                )
+
+                rows = frame.course_tree.to_dict()
+                assert len(rows) == 2
+                assert rows[0]["name"] == current_course.name
+                assert rows[0]["checked"] is True
+                assert rows[1]["name"] == past_course.name
+                assert rows[1]["checked"] is False
+                assert (rows[0]["status"], rows[0]["progress"]) == (
+                    "Failed",
+                    "66%",
+                )
+                folders = rows[0]["children"]
+                assert len(folders) == 1
+                assert folders[0]["type"] == "folder"
+                assert folders[0]["name"] == "S1"
+                child_rows = {
+                    f["name"]: (f["status"], f["progress"])
+                    for f in folders[0]["children"]
+                }
+                assert child_rows == {
+                    "already.pdf": ("Synced", "100%"),
+                    "new.pdf": ("Completed", "100%"),
+                    "broken.pdf": ("Failed", "0%"),
+                }
+                assert (
+                    frame.course_tree.activity_to_dict()["failed"][0]["error"]
+                    == "Could not save file to disk"
+                )
+
+                frame.clear_selection()
+                assert frame.can_sync is True
+                assert frame.selected_course_ids == set()
+                frame.select_all()
+                assert frame.can_sync is True
+                assert all(r["checked"] for r in frame.course_tree.to_dict())
+                frame.select_in_progress()
+                rows = frame.course_tree.to_dict()
+                assert rows[0]["checked"] is True
+                assert rows[1]["checked"] is False
+                frame.toggle_course(current_course.id)
+                assert current_course.id not in frame.selected_course_ids
+                frame.toggle_course(current_course.id)
+                assert current_course.id in frame.selected_course_ids
+
+                async def fail_sync_courses(_root_folder, _courses, **_kwargs):
+                    raise CredentialsExpiredError("401 expired")
+                    yield  # pragma: no cover
+
+                mock_sync.sync_courses.side_effect = fail_sync_courses
+                with self.assertNoLogs("idat_sync.ui.sync_frame", level="ERROR"):
                     await frame.do_sync()
-                    assert mock_factory.call_count == 2
-                    assert not frame.is_syncing
-                    assert frame.error == (
-                        "1 file failed to download. "
-                        f"Check {config.log_file.name} for details."
-                    )
+                assert not frame.is_syncing
+                assert not master.switched_to_login
+                assert creds_file.exists()
+                assert frame.status == "Credentials expired. Sign in again."
+                assert frame.error == "Credentials expired — sign in again"
+                assert config.log_file.name not in frame.error
 
-                    rows = frame.course_tree.to_dict()
-                    assert len(rows) == 2
-                    assert rows[0]["name"] == current_course.name
-                    assert rows[0]["checked"] is True
-                    assert rows[1]["name"] == past_course.name
-                    assert rows[1]["checked"] is False
-                    assert (rows[0]["status"], rows[0]["progress"]) == (
-                        "Failed",
-                        "66%",
-                    )
-                    folders = rows[0]["children"]
-                    assert len(folders) == 1
-                    assert folders[0]["type"] == "folder"
-                    assert folders[0]["name"] == "S1"
-                    child_rows = {
-                        f["name"]: (f["status"], f["progress"])
-                        for f in folders[0]["children"]
-                    }
-                    assert child_rows == {
-                        "already.pdf": ("Synced", "100%"),
-                        "new.pdf": ("Completed", "100%"),
-                        "broken.pdf": ("Failed", "0%"),
-                    }
-                    assert (
-                        frame.course_tree.activity_to_dict()["failed"][0]["error"]
-                        == "Could not save file to disk"
-                    )
+                past_course.sections = [CourseSection(id=2, name="Kept")]
+                mock_sync.sync_courses.side_effect = fake_sync_courses
+                await frame.do_sync()
+                mock_sync.sync_courses.assert_called_with(  # pylint: disable=no-member
+                    tmpdir, [current_course], download_recordings=True
+                )
+                assert len(past_course.sections) == 1
+                assert mock_factory.call_count == 2
 
-                    frame.clear_selection()
-                    assert frame.can_sync is True
-                    assert frame.selected_course_ids == set()
-                    frame.select_all()
-                    assert frame.can_sync is True
-                    assert all(r["checked"] for r in frame.course_tree.to_dict())
-                    frame.select_in_progress()
-                    rows = frame.course_tree.to_dict()
-                    assert rows[0]["checked"] is True
-                    assert rows[1]["checked"] is False
-                    frame.toggle_course(current_course.id)
-                    assert current_course.id not in frame.selected_course_ids
-                    frame.toggle_course(current_course.id)
-                    assert current_course.id in frame.selected_course_ids
+                frame.is_syncing = True
+                await frame.do_logout()
+                mock_sync.aclose.assert_not_awaited()
+                assert not master.switched_to_login
 
-                    async def fail_sync_courses(_root_folder, _courses, **_kwargs):
-                        raise CredentialsExpiredError("401 expired")
-                        yield  # pragma: no cover
-
-                    mock_sync.sync_courses.side_effect = fail_sync_courses
-                    with self.assertNoLogs("idat_sync.ui.sync_frame", level="ERROR"):
-                        await frame.do_sync()
-                    assert not frame.is_syncing
-                    assert not master.switched_to_login
-                    assert creds_file.exists()
-                    assert frame.status == "Credentials expired. Sign in again."
-                    assert frame.error == "Credentials expired — sign in again"
-                    assert config.log_file.name not in frame.error
-
-                    past_course.sections = [CourseSection(id=2, name="Kept")]
-                    mock_sync.sync_courses.side_effect = fake_sync_courses
-                    await frame.do_sync()
-                    mock_sync.sync_courses.assert_called_with(  # pylint: disable=no-member
-                        tmpdir, [current_course], download_recordings=True
-                    )
-                    assert len(past_course.sections) == 1
-                    assert mock_factory.call_count == 2
-
-                    frame.is_syncing = True
-                    await frame.do_logout()
-                    mock_sync.aclose.assert_not_awaited()
-                    assert not master.switched_to_login
-
-                    frame.is_syncing = False
-                    await frame.do_logout()
-                    mock_sync.aclose.assert_awaited_once_with()
-                    assert frame.idat_sync is None
-                    assert master.switched_to_login == 1
+                frame.is_syncing = False
+                await frame.do_logout()
+                mock_sync.aclose.assert_awaited_once_with()
+                assert frame.idat_sync is None
+                assert master.switched_to_login == 1
 
             asyncio.run(exercise())
 
@@ -1174,8 +1192,8 @@ class TestSyncFrame(unittest.TestCase):
             fake_webview = types.SimpleNamespace(
                 FileDialog=types.SimpleNamespace(FOLDER=20)
             )
-            desktop_app = MainApp(config=config, window=mock_window)
-            frame = SyncFrame(desktop_app, creds, config)
+            desktop_app = make_test_main_app(config, window=mock_window)
+            frame = SyncFrame(desktop_app, creds, AsyncMock())
             with (
                 patch.dict("os.environ", {}, clear=False),
                 patch.dict(sys.modules, {"webview": fake_webview}),
@@ -1191,14 +1209,20 @@ class TestSyncFrame(unittest.TestCase):
                 assert frame.browse_folder() == "/chosen/sync/dir"
             assert frame.folder_path == "/chosen/sync/dir"
 
-            android_frame = SyncFrame(
-                MainApp(config=config, window=None), creds, config
-            )
             with patch.dict(
                 "os.environ",
-                {"ANDROID_ARGUMENT": "1", "EXTERNAL_STORAGE": "/sdcard"},
+                {"EXTERNAL_STORAGE": "/sdcard"},
                 clear=False,
             ):
+                android_frame = SyncFrame(
+                    make_test_main_app(
+                        config,
+                        window=None,
+                        platform=platform_module.AndroidPlatformHost(),
+                    ),
+                    creds,
+                    AsyncMock(),
+                )
                 expected = str(Path("/sdcard") / "Download" / "idat-sync")
                 assert android_frame.browse_folder() == expected
             assert android_frame.folder_path == expected
@@ -1218,22 +1242,21 @@ class TestSyncFrame(unittest.TestCase):
 
             async def exercise() -> None:
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, config)  # type: ignore[arg-type]
                 partial_sync = MagicMock(spec=IDATSync)
                 partial_sync.aclose = AsyncMock()
                 partial_sync.list_courses = AsyncMock(
                     side_effect=RemoteServiceError("list failed")
                 )
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(return_value=partial_sync),
+                    log_file_name=config.log_file.name,
+                )
 
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        new=AsyncMock(return_value=partial_sync),
-                    ),
-                    self.assertLogs(
-                        "idat_sync.ui.sync_frame", level="ERROR"
-                    ) as list_cm,
-                ):
+                with self.assertLogs(
+                    "idat_sync.ui.sync_frame", level="ERROR"
+                ) as list_cm:
                     await frame.load_idat_sync(creds)
 
                 assert len(list_cm.output) == 1
@@ -1245,20 +1268,20 @@ class TestSyncFrame(unittest.TestCase):
                     f"Remote service error. Check {config.log_file.name} for details."
                 )
 
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        new=AsyncMock(return_value=None),
-                    ),
-                    self.assertLogs(
-                        "idat_sync.ui.sync_frame", level="ERROR"
-                    ) as init_cm,
-                ):
-                    await frame.load_idat_sync(creds)
+                none_frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(return_value=None),
+                    log_file_name=config.log_file.name,
+                )
+                with self.assertLogs(
+                    "idat_sync.ui.sync_frame", level="ERROR"
+                ) as init_cm:
+                    await none_frame.load_idat_sync(creds)
                 assert len(init_cm.output) == 1
                 assert "Sync service failed to initialize" in init_cm.output[0]
-                assert frame.status == "Sync error: Unexpected sync error"
-                assert frame.error == (
+                assert none_frame.status == "Sync error: Unexpected sync error"
+                assert none_frame.error == (
                     f"Unexpected sync error. Check {config.log_file.name} for details."
                 )
 
@@ -1281,12 +1304,6 @@ class TestSyncFrame(unittest.TestCase):
 
             async def exercise() -> None:
                 master = _SyncStubMaster()
-                frame = SyncFrame(
-                    master,  # type: ignore[arg-type]
-                    creds,
-                    config,
-                    folder_path=tmpdir,
-                )
                 partial_sync = MagicMock(spec=IDATSync)
                 partial_sync.aclose = AsyncMock()
                 partial_sync.list_courses = AsyncMock(
@@ -1294,16 +1311,17 @@ class TestSyncFrame(unittest.TestCase):
                         "No module named 'office365.onedrive'"
                     )
                 )
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(return_value=partial_sync),
+                    folder_path=tmpdir,
+                    log_file_name=config.log_file.name,
+                )
 
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        new=AsyncMock(return_value=partial_sync),
-                    ),
-                    self.assertLogs(
-                        "idat_sync.ui.sync_frame", level="ERROR"
-                    ) as load_cm,
-                ):
+                with self.assertLogs(
+                    "idat_sync.ui.sync_frame", level="ERROR"
+                ) as load_cm:
                     await frame.load_idat_sync(creds)
 
                 assert len(load_cm.output) == 1
@@ -1315,41 +1333,45 @@ class TestSyncFrame(unittest.TestCase):
                 assert "ModuleNotFoundError" in frame.error
                 assert "office365.onedrive" in frame.error
 
-                with (
-                    patch(
-                        "idat_sync.ui.sync_frame.create_sync_service",
-                        new=AsyncMock(
-                            side_effect=ExceptionGroup(
-                                "unhandled", [RuntimeError("sync boom")]
-                            )
-                        ),
+                failing_frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(
+                        side_effect=ExceptionGroup(
+                            "unhandled", [RuntimeError("sync boom")]
+                        )
                     ),
-                    self.assertLogs(
-                        "idat_sync.ui.sync_frame", level="ERROR"
-                    ) as sync_cm,
-                ):
-                    await frame.do_sync()
+                    folder_path=tmpdir,
+                    log_file_name=config.log_file.name,
+                )
+                with self.assertLogs(
+                    "idat_sync.ui.sync_frame", level="ERROR"
+                ) as sync_cm:
+                    await failing_frame.do_sync()
 
                 assert len(sync_cm.output) == 1
                 assert "sync boom" in sync_cm.output[0]
-                assert frame.is_syncing is False
-                assert "RuntimeError: sync boom" in frame.error
+                assert failing_frame.is_syncing is False
+                assert "RuntimeError: sync boom" in failing_frame.error
 
             asyncio.run(exercise())
 
     def test_ui_app_main_configures_logging_without_stdio_hijack(self):
         """Verify main.main configures logging without replacing stdio."""
-        orig_stdout = sys.stdout
-        orig_stderr = sys.stderr
+        orig_stdio = (sys.stdout, sys.stderr)
         with tempfile.TemporaryDirectory() as tmpdir:
             fake_root = Path(tmpdir) / "app_data"
             cfg = SyncConfig(log_file=Path(tmpdir) / "app.log")
+            fake_auth = MagicMock(spec=AuthService)
             with (
                 patch(
                     "idat_sync.main.user_data_path", return_value=fake_root
                 ) as mock_user_data_path,
                 patch("idat_sync.main.load_config", return_value=cfg) as mock_load_cfg,
                 patch("idat_sync.main.configure_logging") as mock_cfg_log,
+                patch(
+                    "idat_sync.main.create_auth_service", return_value=fake_auth
+                ) as mock_create_auth,
                 patch("idat_sync.main.MainApp") as mock_app,
             ):
                 main_module.main()
@@ -1357,10 +1379,20 @@ class TestSyncFrame(unittest.TestCase):
             mock_user_data_path.assert_called_once_with("idat-sync", appauthor=False)
             mock_load_cfg.assert_called_once_with(fake_root)
             mock_cfg_log.assert_called_once_with(cfg.log_file)
-            mock_app.assert_called_once_with(config=cfg)
+            mock_create_auth.assert_called_once_with(cfg)
+            mock_app.assert_called_once()
+            app_kwargs = mock_app.call_args.kwargs
+            assert app_kwargs["auth"] is fake_auth
+            assert app_kwargs["options"] == AppOptions(
+                preferences_file=cfg.preferences_file,
+                log_file_name=cfg.log_file.name,
+            )
+            assert app_kwargs["sync_service_factory"].keywords == {"config": cfg}
+            assert isinstance(
+                app_kwargs["platform"], platform_module.NativePlatformHost
+            )
             mock_app.return_value.run.assert_called_once_with()
-            assert sys.stdout is orig_stdout
-            assert sys.stderr is orig_stderr
+            assert (sys.stdout, sys.stderr) == orig_stdio
 
     def test_app_frame_aclose_and_main_app_on_close_closes_frame_before_destroy(self):
         """Close active AppFrame before destroying MainApp window idempotently."""
@@ -1372,7 +1404,7 @@ class TestSyncFrame(unittest.TestCase):
                     preferences_file=Path(tmpdir) / "preferences.json",
                 )
                 mock_window = MagicMock()
-                app = MainApp(config=cfg, window=mock_window)
+                app = make_test_main_app(cfg, window=mock_window)
                 try:
                     base_frame = AppFrame()
                     await base_frame.aclose()
@@ -1403,7 +1435,7 @@ class TestSyncFrame(unittest.TestCase):
                 preferences_file=Path(tmpdir) / "preferences.json",
             )
             mock_window = MagicMock()
-            app = MainApp(config=cfg, window=mock_window)
+            app = make_test_main_app(cfg, window=mock_window)
             try:
                 assert isinstance(app.active_frame, LoginFrame)
                 assert app.get_state()["view"] == "login"
@@ -1466,7 +1498,7 @@ class TestSyncFrame(unittest.TestCase):
                     "sharepoint_storage_state": {"cookies": []},
                 }
             )
-            app_authed = MainApp(config=cfg, window=MagicMock())
+            app_authed = make_test_main_app(cfg, window=MagicMock())
             try:
                 assert isinstance(app_authed.active_frame, SyncFrame)
                 assert app_authed.get_state()["view"] == "sync"
@@ -1489,10 +1521,7 @@ class TestSyncFrame(unittest.TestCase):
                     sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),  # type: ignore[arg-type]
                     credential_store=JsonCredentialStore(credentials_file=creds_path),
                 )
-                with patch(
-                    "idat_sync.ui.app.create_auth_service", return_value=real_auth
-                ):
-                    app = MainApp(config=cfg, window=mock_window)
+                app = make_test_main_app(cfg, auth=real_auth, window=mock_window)
                 try:
                     frame = app.active_frame
                     assert isinstance(frame, LoginFrame)
@@ -1531,10 +1560,7 @@ class TestSyncFrame(unittest.TestCase):
                     sharepoint_auth=FakeSharepointAuthPort({"cookies": []}),  # type: ignore[arg-type]
                     credential_store=JsonCredentialStore(credentials_file=creds_path),
                 )
-                with patch(
-                    "idat_sync.ui.app.create_auth_service", return_value=real_auth
-                ):
-                    app = MainApp(config=cfg, window=MagicMock())
+                app = make_test_main_app(cfg, auth=real_auth, window=MagicMock())
                 try:
                     frame = app.active_frame
                     assert isinstance(frame, LoginFrame)
@@ -1563,7 +1589,7 @@ class TestSyncFrame(unittest.TestCase):
                 session_file=Path(tmpdir) / "missing_credentials.json",
                 preferences_file=Path(tmpdir) / "preferences.json",
             )
-            app = MainApp(config=cfg)
+            app = make_test_main_app(cfg)
             expected_html = (
                 importlib.resources.files("idat_sync.ui")
                 .joinpath("index.html")
@@ -1627,21 +1653,15 @@ class TestSyncFrame(unittest.TestCase):
                 preferences_file=Path(tmpdir) / "preferences.json",
                 log_file=Path(tmpdir) / "log.err",
             )
-            for is_android_val, platform_val, expected_name in (
-                (True, "linux", None),
-                (False, "linux", "icon.png"),
-                (False, "darwin", "icon.png"),
-                (False, "win32", "icon.ico"),
-            ):
+            for expected_name in (None, "icon.png", "icon.ico"):
                 fake_window = MagicMock()
                 fake_webview = MagicMock()
                 fake_webview.create_window.return_value = fake_window
-                app = app_module.MainApp(config=config)
-                with (
-                    patch.dict(sys.modules, {"webview": fake_webview}),
-                    patch.object(app_module, "is_android", return_value=is_android_val),
-                    patch.object(app_module.sys, "platform", platform_val),
-                ):
+                fake_platform = MagicMock(spec=PlatformHost)
+                fake_platform.system_theme.return_value = None
+                fake_platform.icon_resource_name.return_value = expected_name
+                app = make_test_main_app(config, platform=fake_platform)
+                with patch.dict(sys.modules, {"webview": fake_webview}):
                     app.run()
                 start_kwargs = fake_webview.start.call_args.kwargs
                 assert start_kwargs["user_agent"] == WEBVIEW_USER_AGENT
@@ -1684,7 +1704,7 @@ class TestSyncFrame(unittest.TestCase):
             or "grid-template:auto minmax(0,1fr) auto/" in html
         )
 
-    def test_sync_frame_on_close_cancels_load_and_sync_tasks(self):  # noqa: PLR0915  # pylint: disable=too-many-statements
+    def test_sync_frame_on_close_cancels_load_and_sync_tasks(self):  # pylint: disable=too-many-statements
         """Cancel active load_idat_sync and do_sync tasks on SyncFrame.aclose."""
         creds: Credentials = {
             "token": "tok",
@@ -1692,37 +1712,30 @@ class TestSyncFrame(unittest.TestCase):
         }
 
         async def exercise_load_cancel() -> None:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
-                master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
-                load_started = asyncio.Event()
-                load_cancelled = asyncio.Event()
+            master = _SyncStubMaster()
+            load_started = asyncio.Event()
+            load_cancelled = asyncio.Event()
 
-                async def slow_create_sync_service(_c, _conf):
-                    load_started.set()
-                    try:
-                        await asyncio.Future()
-                    except asyncio.CancelledError:
-                        load_cancelled.set()
-                        raise
+            async def slow_create_sync_service(_c):
+                load_started.set()
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    load_cancelled.set()
+                    raise
 
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    side_effect=slow_create_sync_service,
-                ):
-                    load_task = asyncio.create_task(frame.load_idat_sync(creds))
-                    await asyncio.wait_for(load_started.wait(), timeout=2.0)
-                    await frame.aclose()
-                    assert load_cancelled.is_set()
-                    with self.assertRaises(asyncio.CancelledError):
-                        await load_task
+            frame = SyncFrame(master, creds, slow_create_sync_service)
+            load_task = asyncio.create_task(frame.load_idat_sync(creds))
+            await asyncio.wait_for(load_started.wait(), timeout=2.0)
+            await frame.aclose()
+            assert load_cancelled.is_set()
+            with self.assertRaises(asyncio.CancelledError):
+                await load_task
 
         async def exercise_sync_cancel() -> None:
             with tempfile.TemporaryDirectory() as tmpdir:
-                cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
+                frame = SyncFrame(master, creds, AsyncMock())
                 frame._populate_courses([Course(id=1, name="Course 1")])  # noqa: SLF001  # pylint: disable=protected-access
                 frame.selected_course_ids = {1}
                 frame.set_folder_path(tmpdir)
@@ -1766,7 +1779,12 @@ class TestSyncFrame(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmpdir:
                 cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(),
+                    log_file_name=cfg.log_file.name,
+                )
                 c1 = Course(id=1, name="Course 1")
                 frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
                 frame.selected_course_ids = {1}
@@ -1806,7 +1824,12 @@ class TestSyncFrame(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmpdir:
                 cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    AsyncMock(),
+                    log_file_name=cfg.log_file.name,
+                )
                 c1 = Course(id=1, name="Course 1")
                 frame._populate_courses([c1])  # noqa: SLF001  # pylint: disable=protected-access
                 frame.selected_course_ids = {1}
@@ -1862,39 +1885,31 @@ class TestSyncFrame(unittest.TestCase):
         }
 
         async def exercise() -> None:
-            with tempfile.TemporaryDirectory() as tmpdir:
-                cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
-                master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
-                loading = asyncio.Event()
-                release = asyncio.Event()
-                c1 = Course(id=1, name="Course 1")
+            master = _SyncStubMaster()
+            mock_service = MagicMock(spec=IDATSync)
+            mock_service.aclose = AsyncMock()
+            frame = SyncFrame(master, creds, AsyncMock(return_value=mock_service))
+            loading = asyncio.Event()
+            release = asyncio.Event()
+            c1 = Course(id=1, name="Course 1")
 
-                mock_service = MagicMock(spec=IDATSync)
-                mock_service.aclose = AsyncMock()
+            async def slow_list_courses() -> list[Course]:
+                loading.set()
+                await release.wait()
+                return [c1]
 
-                async def slow_list_courses() -> list[Course]:
-                    loading.set()
-                    await release.wait()
-                    return [c1]
+            mock_service.list_courses = AsyncMock(side_effect=slow_list_courses)
 
-                mock_service.list_courses = AsyncMock(side_effect=slow_list_courses)
+            load_task = asyncio.create_task(frame.load_idat_sync(creds))
+            await asyncio.wait_for(loading.wait(), timeout=2.0)
+            frame.cancel_sync()
+            release.set()
+            await load_task
 
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    new_callable=AsyncMock,
-                    return_value=mock_service,
-                ):
-                    load_task = asyncio.create_task(frame.load_idat_sync(creds))
-                    await asyncio.wait_for(loading.wait(), timeout=2.0)
-                    frame.cancel_sync()
-                    release.set()
-                    await load_task
-
-                assert frame.courses_loaded is True
-                assert frame.idat_sync is mock_service
-                assert not frame.is_syncing
-                mock_service.aclose.assert_not_awaited()
+            assert frame.courses_loaded is True
+            assert frame.idat_sync is mock_service
+            assert not frame.is_syncing
+            mock_service.aclose.assert_not_awaited()
 
         asyncio.run(exercise())
 
@@ -1912,7 +1927,6 @@ class TestSyncFrame(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmpdir:
                 cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
 
                 mock_service = MagicMock(spec=IDATSync)
                 mock_service.aclose = AsyncMock()
@@ -1923,33 +1937,35 @@ class TestSyncFrame(unittest.TestCase):
                 # 1. Startup error -> retry_load recovers
                 attempts = 0
 
-                async def flaky_factory(_c, _cfg):
+                async def flaky_factory(_c):
                     nonlocal attempts
                     attempts += 1
                     if attempts == 1:
                         raise CredentialsExpiredError("expired token")
                     return mock_service
 
-                with patch(
-                    "idat_sync.ui.sync_frame.create_sync_service",
-                    side_effect=flaky_factory,
-                ):
-                    await frame.load_idat_sync(creds)
-                    state = frame.to_dict()
-                    assert state["courses_loaded"] is False
-                    assert state["auth_expired"] is True
-                    assert state["error"] == "Credentials expired — sign in again"
-                    assert cfg.log_file.name not in state["error"]
+                frame = SyncFrame(
+                    master,
+                    creds,
+                    flaky_factory,
+                    log_file_name=cfg.log_file.name,
+                )
+                await frame.load_idat_sync(creds)
+                state = frame.to_dict()
+                assert state["courses_loaded"] is False
+                assert state["auth_expired"] is True
+                assert state["error"] == "Credentials expired — sign in again"
+                assert cfg.log_file.name not in state["error"]
 
-                    await frame.retry_load()
-                    state = frame.to_dict()
-                    assert state["courses_loaded"] is True
-                    assert state["auth_expired"] is False
-                    assert not state["error"]
-                    assert [c["id"] for c in state["courses"]] == [3, 1, 2]
-                    assert state["courses"][0]["term"] == "2026-III"
-                    assert state["courses"][1]["term"] == "2025-IIA"
-                    assert state["courses"][2]["term"] == "2025-IIA"
+                await frame.retry_load()
+                state = frame.to_dict()
+                assert state["courses_loaded"] is True
+                assert state["auth_expired"] is False
+                assert not state["error"]
+                assert [c["id"] for c in state["courses"]] == [3, 1, 2]
+                assert state["courses"][0]["term"] == "2026-III"
+                assert state["courses"][1]["term"] == "2025-IIA"
+                assert state["courses"][2]["term"] == "2025-IIA"
 
                 # 2. toggle_term tri-state
                 frame.toggle_term("2025-IIA")
@@ -2044,10 +2060,9 @@ class TestSyncFrame(unittest.TestCase):
 
         async def exercise() -> None:  # pylint: disable=too-many-statements
             with tempfile.TemporaryDirectory() as tmpdir:
-                cfg = SyncConfig(session_file=Path(tmpdir) / "session.json")
                 snapshots: list[dict[str, object]] = []
                 master = _SyncStubMaster()
-                frame = SyncFrame(master, creds, cfg)  # type: ignore[arg-type]
+                frame = SyncFrame(master, creds, AsyncMock())
                 master.push_state = lambda: snapshots.append(frame.to_dict())  # type: ignore[method-assign]
                 frame._populate_courses([c1, c2])  # noqa: SLF001  # pylint: disable=protected-access
                 frame.set_folder_path(tmpdir)
@@ -2112,7 +2127,7 @@ class TestSyncFrame(unittest.TestCase):
                 assert snapshots[0]["activity"] == empty_activity
                 assert during_fetch == empty_activity
                 assert frame.error == (
-                    f"Moodle connection error. Check {cfg.log_file.name} for details."
+                    "Moodle connection error. Check log.err for details."
                 )
                 c1_row = next(r for r in frame.to_dict()["courses"] if r["id"] == 1)
                 assert len(c1_row["children"]) == 1
@@ -2661,9 +2676,11 @@ class TestErrorFormat(unittest.TestCase):
 
 
 class TestMainAppOpenPath(unittest.TestCase):
-    """Tests for _JsApi.open_file forwarding and MainApp.open_path platform dispatch."""
+    """Tests for JsApi.open_file forwarding and MainApp.open_path platform dispatch."""
 
-    def _make_app(self, tmpdir: str) -> app_module.MainApp:
+    def _make_app(
+        self, tmpdir: str, *, platform: PlatformHost | None = None
+    ) -> app_module.MainApp:
         creds_file = Path(tmpdir) / "session.json"
         creds_file.write_text(
             '{"token": "tok", "sharepoint_storage_state": '
@@ -2674,96 +2691,28 @@ class TestMainAppOpenPath(unittest.TestCase):
             session_file=creds_file,
             preferences_file=Path(tmpdir) / "preferences.json",
         )
-        app = app_module.MainApp(config)
+        app = make_test_main_app(config, platform=platform)
         self.addCleanup(app.loop.close)
         return app
 
     def test_js_api_open_file_forwards_to_sync_frame(self):
-        """Forward _JsApi.open_file(file_id) to SyncFrame.open_file."""
+        """Forward JsApi.open_file(file_id) to SyncFrame.open_file."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_app(tmpdir)
-            api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            api = js_api_module.JsApi(app)
             assert isinstance(app.active_frame, SyncFrame)
             with patch.object(app.active_frame, "open_file") as mock_open:
                 api.open_file("file:1:S1/a.pdf")
                 mock_open.assert_called_once_with("file:1:S1/a.pdf")
 
-    def test_open_path_dispatches_desktop_platforms(self):
-        """Dispatch Windows, macOS, and Linux native openers."""
+    def test_open_path_delegates_to_platform_host(self):
+        """Delegate MainApp.open_path to the injected PlatformHost."""
         with tempfile.TemporaryDirectory() as tmpdir:
-            app = self._make_app(tmpdir)
+            fake_platform = MagicMock(spec=PlatformHost)
+            app = self._make_app(tmpdir, platform=fake_platform)
             sample = Path(tmpdir) / "notes.pdf"
-
-            with (
-                patch.object(app_module, "is_android", return_value=False),
-                patch.object(app_module.sys, "platform", "win32"),
-                patch.object(app_module.os, "startfile", create=True) as mock_start,
-            ):
-                app.open_path(sample)
-                mock_start.assert_called_once_with(str(sample))
-
-            with (
-                patch.object(app_module, "is_android", return_value=False),
-                patch.object(app_module.sys, "platform", "darwin"),
-                patch.object(app_module.subprocess, "Popen") as mock_popen,
-            ):
-                app.open_path(sample)
-                mock_popen.assert_called_once_with(["open", str(sample)])
-
-            with (
-                patch.object(app_module, "is_android", return_value=False),
-                patch.object(app_module.sys, "platform", "linux"),
-                patch.object(app_module.subprocess, "Popen") as mock_popen,
-            ):
-                app.open_path(sample)
-                mock_popen.assert_called_once_with(["xdg-open", str(sample)])
-
-    def test_open_path_dispatches_android_fileprovider_intent(self):
-        """Launch Android ACTION_VIEW Intent with FileProvider URI and read grant."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            app = self._make_app(tmpdir)
-            sample = Path(tmpdir) / "slides.pdf"
-
-            activity = MagicMock()
-            activity.getPackageName.return_value = "pe.edu.idat.idatsync"
-            python_activity = MagicMock(mActivity=activity)
-            java_file_cls = MagicMock(side_effect=lambda p: f"JavaFile({p})")
-            file_provider_cls = MagicMock()
-            file_provider_cls.getUriForFile.return_value = "content://uri/slides.pdf"
-
-            intent_instance = MagicMock()
-            intent_cls = MagicMock(return_value=intent_instance)
-            intent_cls.ACTION_VIEW = "android.intent.action.VIEW"
-            intent_cls.FLAG_GRANT_READ_URI_PERMISSION = 1
-
-            classes = {
-                "org.kivy.android.PythonActivity": python_activity,
-                "java.io.File": java_file_cls,
-                "androidx.core.content.FileProvider": file_provider_cls,
-                "android.content.Intent": intent_cls,
-            }
-            fake_jnius = MagicMock(autoclass=MagicMock(side_effect=classes.__getitem__))
-
-            with (
-                patch.object(app_module, "is_android", return_value=True),
-                patch.object(
-                    app_module.importlib, "import_module", return_value=fake_jnius
-                ),
-            ):
-                app.open_path(sample)
-
-            java_file_cls.assert_called_once_with(str(sample))
-            file_provider_cls.getUriForFile.assert_called_once_with(
-                activity,
-                "pe.edu.idat.idatsync.fileprovider",
-                f"JavaFile({sample})",
-            )
-            intent_cls.assert_called_once_with("android.intent.action.VIEW")
-            intent_instance.setDataAndType.assert_called_once_with(
-                "content://uri/slides.pdf", "application/pdf"
-            )
-            intent_instance.addFlags.assert_called_once_with(1)
-            activity.startActivity.assert_called_once_with(intent_instance)
+            app.open_path(sample)
+            fake_platform.open_path.assert_called_once_with(sample)
 
 
 class TestOpenFilePackaging(unittest.TestCase):
@@ -2789,8 +2738,245 @@ class TestOpenFilePackaging(unittest.TestCase):
         html = app_module.load_ui_html()
         assert "open_file" in html
 
-    def test_load_ui_html_applies_android_system_theme(self):
-        """Inject data-theme on <html> from Android night mode; noop off-Android."""
+    def test_load_ui_html_applies_platform_system_theme(self):
+        """Inject data-theme on <html> from PlatformHost.system_theme()."""
+        desktop_platform = MagicMock(spec=PlatformHost)
+        desktop_platform.system_theme.return_value = None
+        assert (
+            'data-theme="'
+            not in app_module.load_ui_html(platform=desktop_platform)[:120]
+        )
+
+        dark_platform = MagicMock(spec=PlatformHost)
+        dark_platform.system_theme.return_value = "dark"
+        assert (
+            '<html data-theme="dark"'
+            in app_module.load_ui_html(platform=dark_platform)[:120]
+        )
+
+        light_platform = MagicMock(spec=PlatformHost)
+        light_platform.system_theme.return_value = "light"
+        assert (
+            '<html data-theme="light"'
+            in app_module.load_ui_html(platform=light_platform)[:120]
+        )
+
+        # Persisted theme overrides platform system_theme
+        assert (
+            '<html data-theme="light"'
+            in app_module.load_ui_html(theme="light", platform=dark_platform)[:120]
+        )
+        assert (
+            '<html data-theme="dark"'
+            in app_module.load_ui_html(theme="dark", platform=desktop_platform)[:120]
+        )
+
+    def test_pick_folder_delegates_to_platform_host(self):
+        """MainApp.pick_folder passes window and sync_folder to PlatformHost."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = SyncConfig(
+                session_file=Path(tmpdir) / "session.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
+            mock_window = MagicMock()
+            fake_platform = MagicMock(spec=PlatformHost)
+            fake_platform.pick_folder.return_value = "/picked/dir"
+            app = make_test_main_app(cfg, window=mock_window, platform=fake_platform)
+            self.addCleanup(app.loop.close)
+
+            app.set_sync_folder("/saved/dir")
+            assert app.pick_folder() == "/picked/dir"
+            fake_platform.pick_folder.assert_called_once_with(mock_window, "/saved/dir")
+
+    def test_main_app_run_passes_persisted_theme_to_load_ui_html(self):
+        """MainApp.run() passes self.theme to load_ui_html."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = SyncConfig(
+                session_file=Path(tmpdir) / "session.json",
+                preferences_file=Path(tmpdir) / "preferences.json",
+            )
+            fake_platform = MagicMock(spec=PlatformHost)
+            fake_platform.system_theme.return_value = None
+            fake_platform.icon_resource_name.return_value = None
+            app = make_test_main_app(cfg, platform=fake_platform)
+            app.set_theme("dark")
+            fake_window = MagicMock()
+            fake_webview = MagicMock()
+            fake_webview.create_window.return_value = fake_window
+
+            with patch.dict(sys.modules, {"webview": fake_webview}):
+                app.run()
+
+            html_arg = fake_webview.create_window.call_args.kwargs["html"]
+            assert '<html data-theme="dark"' in html_arg[:120]
+
+
+class TestNativePlatformHost(unittest.TestCase):
+    """Unit tests for DesktopPlatformHost, AndroidPlatformHost, and factory."""
+
+    def test_create_platform_host_selects_subclass(self):
+        """Return AndroidPlatformHost on Android and DesktopPlatformHost otherwise."""
+        with patch.object(platform_module, "is_android", return_value=False):
+            assert isinstance(
+                platform_module.create_platform_host(),
+                platform_module.DesktopPlatformHost,
+            )
+            assert isinstance(
+                platform_module.NativePlatformHost(),
+                platform_module.DesktopPlatformHost,
+            )
+        with patch.object(platform_module, "is_android", return_value=True):
+            assert isinstance(
+                platform_module.create_platform_host(),
+                platform_module.AndroidPlatformHost,
+            )
+            assert isinstance(
+                platform_module.NativePlatformHost(),
+                platform_module.AndroidPlatformHost,
+            )
+
+    def test_check_sync_folder_desktop_and_android(self):
+        """Return True for existing dir or Android; False for missing or OSError."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            existing = Path(tmpdir) / "sync"
+            existing.mkdir()
+            missing = Path(tmpdir) / "missing"
+
+            assert desktop.check_sync_folder(existing) is True
+            assert desktop.check_sync_folder(missing) is False
+            with patch.object(Path, "is_dir", side_effect=OSError("permission denied")):
+                assert desktop.check_sync_folder(existing) is False
+
+            assert android.check_sync_folder(missing) is True
+
+    def test_open_path_missing_file_raises_file_not_found(self):
+        """Raise FileNotFoundError before dispatching to OS opener."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing = Path(tmpdir) / "missing.pdf"
+            for host in (
+                platform_module.DesktopPlatformHost(),
+                platform_module.AndroidPlatformHost(),
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    host.open_path(missing)
+
+    def test_open_path_dispatches_desktop_platforms(self):
+        """Dispatch Windows, macOS, and Linux native openers for existing files."""
+        host = platform_module.DesktopPlatformHost()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample = Path(tmpdir) / "notes.pdf"
+            sample.write_bytes(b"%PDF")
+
+            with (
+                patch.object(platform_module.sys, "platform", "win32"),
+                patch.object(
+                    platform_module.os, "startfile", create=True
+                ) as mock_start,
+            ):
+                host.open_path(sample)
+                mock_start.assert_called_once_with(str(sample))
+
+            with (
+                patch.object(platform_module.sys, "platform", "darwin"),
+                patch.object(platform_module.subprocess, "Popen") as mock_popen,
+            ):
+                host.open_path(sample)
+                mock_popen.assert_called_once_with(["open", str(sample)])
+
+            with (
+                patch.object(platform_module.sys, "platform", "linux"),
+                patch.object(platform_module.subprocess, "Popen") as mock_popen,
+            ):
+                host.open_path(sample)
+                mock_popen.assert_called_once_with(["xdg-open", str(sample)])
+
+    def test_open_path_dispatches_android_fileprovider_intent(self):
+        """Launch Android ACTION_VIEW Intent with FileProvider URI and read grant."""
+        host = platform_module.AndroidPlatformHost()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            sample = Path(tmpdir) / "slides.pdf"
+            sample.write_bytes(b"%PDF")
+
+            activity = MagicMock()
+            activity.getPackageName.return_value = "pe.edu.idat.idatsync"
+            python_activity = MagicMock(mActivity=activity)
+            java_file_cls = MagicMock(side_effect=lambda p: f"JavaFile({p})")
+            file_provider_cls = MagicMock()
+            file_provider_cls.getUriForFile.return_value = "content://uri/slides.pdf"
+
+            intent_instance = MagicMock()
+            intent_cls = MagicMock(return_value=intent_instance)
+            intent_cls.ACTION_VIEW = "android.intent.action.VIEW"
+            intent_cls.FLAG_GRANT_READ_URI_PERMISSION = 1
+
+            classes = {
+                "org.kivy.android.PythonActivity": python_activity,
+                "java.io.File": java_file_cls,
+                "androidx.core.content.FileProvider": file_provider_cls,
+                "android.content.Intent": intent_cls,
+            }
+            fake_jnius = MagicMock(autoclass=MagicMock(side_effect=classes.__getitem__))
+
+            with patch.object(
+                platform_module.importlib, "import_module", return_value=fake_jnius
+            ):
+                host.open_path(sample)
+
+            java_file_cls.assert_called_once_with(str(sample))
+            file_provider_cls.getUriForFile.assert_called_once_with(
+                activity,
+                "pe.edu.idat.idatsync.fileprovider",
+                f"JavaFile({sample})",
+            )
+            intent_cls.assert_called_once_with("android.intent.action.VIEW")
+            intent_instance.setDataAndType.assert_called_once_with(
+                "content://uri/slides.pdf", "application/pdf"
+            )
+            intent_instance.addFlags.assert_called_once_with(1)
+            activity.startActivity.assert_called_once_with(intent_instance)
+
+    def test_pick_folder_desktop_and_android(self):
+        """Use saved sync_folder if dir exists, else Path.home(), or Android path."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            existing_dir = Path(tmpdir) / "existing"
+            existing_dir.mkdir()
+            missing_dir = Path(tmpdir) / "missing"
+            mock_window = MagicMock()
+            mock_window.create_file_dialog.return_value = [str(existing_dir)]
+            fake_webview = types.SimpleNamespace(
+                FileDialog=types.SimpleNamespace(FOLDER=20)
+            )
+
+            with patch.dict(sys.modules, {"webview": fake_webview}):
+                assert desktop.pick_folder(mock_window, str(existing_dir)) == str(
+                    existing_dir
+                )
+                assert mock_window.create_file_dialog.call_args.kwargs[
+                    "directory"
+                ] == str(existing_dir)
+
+                mock_window.create_file_dialog.return_value = None
+                assert not desktop.pick_folder(mock_window, str(missing_dir))
+                assert mock_window.create_file_dialog.call_args.kwargs[
+                    "directory"
+                ] == str(Path.home())
+                assert not desktop.pick_folder(None, str(existing_dir))
+
+            with patch.dict(
+                platform_module.os.environ, {"EXTERNAL_STORAGE": "/sdcard"}
+            ):
+                assert android.pick_folder(mock_window, str(existing_dir)) == str(
+                    Path("/sdcard") / "Download" / "idat-sync"
+                )
+
+    def test_system_theme(self):
+        """Return None on desktop and read Android night mode with safe fallback."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
         night_mask = 0x30
         night_yes = 0x20
         night_no = 0x10
@@ -2810,109 +2996,32 @@ class TestOpenFilePackaging(unittest.TestCase):
             }
             return MagicMock(autoclass=MagicMock(side_effect=classes.__getitem__))
 
-        # Desktop leaves <html> untouched so CSS prefers-color-scheme drives theme
-        with patch.object(app_module, "is_android", return_value=False):
-            desktop_html = app_module.load_ui_html()
-        assert 'data-theme="' not in desktop_html[:120]
+        assert desktop.system_theme() is None
 
-        # Android dark mode injects data-theme="dark"
-        with (
-            patch.object(app_module, "is_android", return_value=True),
-            patch.dict(sys.modules, {"jnius": make_jnius(night_yes | 0x01)}),
-        ):
-            dark_html = app_module.load_ui_html()
-        assert '<html data-theme="dark"' in dark_html[:120]
+        with patch.dict(sys.modules, {"jnius": make_jnius(night_yes | 0x01)}):
+            assert android.system_theme() == "dark"
 
-        # Android light mode injects data-theme="light"
-        with (
-            patch.object(app_module, "is_android", return_value=True),
-            patch.dict(sys.modules, {"jnius": make_jnius(night_no | 0x01)}),
-        ):
-            light_html = app_module.load_ui_html()
-        assert '<html data-theme="light"' in light_html[:120]
+        with patch.dict(sys.modules, {"jnius": make_jnius(night_no | 0x01)}):
+            assert android.system_theme() == "light"
 
-        # Android JNI failure falls back safely without data-theme
         broken_jnius = MagicMock(
             autoclass=MagicMock(side_effect=RuntimeError("jni unavailable"))
         )
-        with (
-            patch.object(app_module, "is_android", return_value=True),
-            patch.dict(sys.modules, {"jnius": broken_jnius}),
+        with patch.dict(sys.modules, {"jnius": broken_jnius}):
+            assert android.system_theme() is None
+
+    def test_icon_resource_name(self):
+        """Return None on Android, icon.ico on win32, and icon.png elsewhere."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
+        assert android.icon_resource_name() is None
+        for platform_val, expected in (
+            ("win32", "icon.ico"),
+            ("linux", "icon.png"),
+            ("darwin", "icon.png"),
         ):
-            fallback_html = app_module.load_ui_html()
-        assert 'data-theme="' not in fallback_html[:120]
-        # Persisted theme overrides Android system theme and injects on desktop
-        with (
-            patch.object(app_module, "is_android", return_value=True),
-            patch.dict(sys.modules, {"jnius": make_jnius(night_yes | 0x01)}),
-        ):
-            override_html = app_module.load_ui_html(theme="light")
-        assert '<html data-theme="light"' in override_html[:120]
-
-        with patch.object(app_module, "is_android", return_value=False):
-            desktop_dark = app_module.load_ui_html(theme="dark")
-        assert '<html data-theme="dark"' in desktop_dark[:120]
-
-    def test_pick_folder_uses_saved_sync_folder_when_directory_exists(self):
-        """Desktop pick_folder starts at sync_folder if it exists, else Path.home()."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            existing_dir = Path(tmpdir) / "existing"
-            existing_dir.mkdir()
-            missing_dir = Path(tmpdir) / "missing"
-            cfg = SyncConfig(
-                session_file=Path(tmpdir) / "session.json",
-                preferences_file=Path(tmpdir) / "preferences.json",
-            )
-            mock_window = MagicMock()
-            mock_window.create_file_dialog.return_value = None
-            fake_webview = types.SimpleNamespace(
-                FileDialog=types.SimpleNamespace(FOLDER=20)
-            )
-            app = MainApp(config=cfg, window=mock_window)
-            self.addCleanup(app.loop.close)
-
-            with (
-                patch.object(app_module, "is_android", return_value=False),
-                patch.dict(sys.modules, {"webview": fake_webview}),
-            ):
-                app.pick_folder()
-                assert mock_window.create_file_dialog.call_args.kwargs[
-                    "directory"
-                ] == str(Path.home())
-
-                app.set_sync_folder(str(existing_dir))
-                app.pick_folder()
-                assert mock_window.create_file_dialog.call_args.kwargs[
-                    "directory"
-                ] == str(existing_dir)
-
-                app.set_sync_folder(str(missing_dir))
-                app.pick_folder()
-                assert mock_window.create_file_dialog.call_args.kwargs[
-                    "directory"
-                ] == str(Path.home())
-
-    def test_main_app_run_passes_persisted_theme_to_load_ui_html(self):
-        """MainApp.run() passes self.theme to load_ui_html."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cfg = SyncConfig(
-                session_file=Path(tmpdir) / "session.json",
-                preferences_file=Path(tmpdir) / "preferences.json",
-            )
-            app = MainApp(config=cfg)
-            app.set_theme("dark")
-            fake_window = MagicMock()
-            fake_webview = MagicMock()
-            fake_webview.create_window.return_value = fake_window
-
-            with (
-                patch.object(app_module, "is_android", return_value=False),
-                patch.dict(sys.modules, {"webview": fake_webview}),
-            ):
-                app.run()
-
-            html_arg = fake_webview.create_window.call_args.kwargs["html"]
-            assert '<html data-theme="dark"' in html_arg[:120]
+            with patch.object(platform_module.sys, "platform", platform_val):
+                assert desktop.icon_resource_name() == expected
 
 
 if __name__ == "__main__":

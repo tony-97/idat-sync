@@ -169,10 +169,34 @@ class TestArchitectureBoundaries(unittest.TestCase):
         ]
         assert violations == [], f"Forbidden infrastructure imports in ui: {violations}"
 
-    def test_webview_isolated_to_app_and_sharepoint_auth(self):
-        """Ensure webview imports are confined to ui/app.py and sharepoint_auth.py."""
+    def test_ui_never_imports_bootstrap(self):
+        """Ensure src/idat_sync/ui never imports idat_sync.bootstrap."""
         src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
-        allowed = {"ui/app.py", "infrastructure/sharepoint_auth.py"}
+        violations = [
+            f"{py_file.relative_to(src_root).as_posix()}:{lineno} imports {name}"
+            for py_file in (src_root / "ui").rglob("*.py")
+            for lineno, name in iter_module_imports(py_file)
+            if matches_prefix(name, ("idat_sync.bootstrap",))
+        ]
+        assert violations == [], f"Forbidden bootstrap imports in ui: {violations}"
+
+    def test_bootstrap_never_imports_ui(self):
+        """Ensure src/idat_sync/bootstrap.py never imports driving adapters."""
+        src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
+        bootstrap_path = src_root / "bootstrap.py"
+        violations = [
+            f"bootstrap.py:{lineno} imports {name}"
+            for lineno, name in iter_module_imports(bootstrap_path)
+            if matches_prefix(name, ("idat_sync.ui",))
+        ]
+        assert violations == [], (
+            f"Forbidden driving-adapter imports in bootstrap.py: {violations}"
+        )
+
+    def test_webview_isolated_to_app_and_sharepoint_auth(self):
+        """Ensure webview is confined to ui/app.py, ui/platform.py, sharepoint_auth."""
+        src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
+        allowed = {"ui/app.py", "ui/platform.py", "infrastructure/sharepoint_auth.py"}
         violations = [
             f"{py_file.relative_to(src_root).as_posix()}:{lineno} imports {name}"
             for py_file in src_root.rglob("*.py")

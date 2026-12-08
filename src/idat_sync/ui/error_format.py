@@ -24,6 +24,13 @@ _AUTH_ERRORS: dict[AuthFailureReason, tuple[str, MessageCode]] = {
 }
 
 
+_FS_READ_ERROR_PAIR: tuple[str, UiMessage] = (
+    "Could not access local folder",
+    ui_message("fs_read_error"),
+)
+FS_READ_ERROR_TEXT = UiText(*_FS_READ_ERROR_PAIR)
+
+
 def _classify_remote_error(exc: RemoteServiceError) -> tuple[str, UiMessage]:
     if exc.status_code is not None:
         summary = f"{exc.service or 'Server'} error (HTTP {exc.status_code})"
@@ -60,7 +67,7 @@ def _format_error(exc: IDATSyncError) -> tuple[str, UiMessage]:
         result = (
             ("Could not save file to disk", ui_message("fs_write_error"))
             if exc.operation == "write"
-            else ("Could not access local folder", ui_message("fs_read_error"))
+            else _FS_READ_ERROR_PAIR
         )
     elif isinstance(exc, RemoteServiceError):
         result = _classify_remote_error(exc)
@@ -93,6 +100,7 @@ def format_unexpected_error(exc: BaseException) -> str:
 
 
 __all__ = [
+    "FS_READ_ERROR_TEXT",
     "MessageCode",
     "UiMessage",
     "UiText",

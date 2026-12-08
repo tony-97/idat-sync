@@ -1,4 +1,4 @@
-"""Unit tests for WebViewBridge transport, coalescing, and _JsApi concurrency."""
+"""Unit tests for WebViewBridge transport, coalescing, and JsApi concurrency."""
 
 from __future__ import annotations
 
@@ -17,8 +17,10 @@ from unittest.mock import MagicMock, patch
 
 from idat_sync.config import SyncConfig
 from idat_sync.ui import app as app_module
+from idat_sync.ui import js_api as js_api_module
 from idat_sync.ui.bridge import WebViewBridge
 from idat_sync.ui.sync_frame import SyncFrame
+from tests.ui_helpers import make_test_main_app
 
 _FAKE_WEBVIEW = types.SimpleNamespace(FileDialog=types.SimpleNamespace(FOLDER=20))
 
@@ -326,7 +328,7 @@ class TestWebViewBridgeLiveCoalescing(unittest.TestCase):
 
 
 class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
-    """Verify _JsApi marshals all calls onto app.loop and handles shutdown races."""
+    """Verify JsApi marshals all calls onto app.loop and handles shutdown races."""
 
     def _make_sync_app(self, tmpdir: str) -> app_module.MainApp:
         creds_path = Path(tmpdir) / "credentials.json"
@@ -338,7 +340,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             session_file=creds_path,
             preferences_file=Path(tmpdir) / "preferences.json",
         )
-        return app_module.MainApp(config=cfg, window=MagicMock())
+        return make_test_main_app(cfg, window=MagicMock())
 
     def _start_loop_thread(
         self, app: app_module.MainApp
@@ -367,11 +369,11 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             app.loop.close()
 
     def test_js_api_omits_select_all_and_set_folder_path(self) -> None:
-        """_JsApi exposes neither select_all nor set_folder_path."""
+        """JsApi exposes neither select_all nor set_folder_path."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
             try:
-                js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+                js_api = js_api_module.JsApi(app)
                 assert not hasattr(js_api, "select_all")
                 assert not hasattr(js_api, "set_folder_path")
                 assert isinstance(app.active_frame, SyncFrame)
@@ -385,7 +387,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, loop_tid = self._start_loop_thread(app)
             try:
                 recorded: dict[str, int] = {}
@@ -463,7 +465,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
             old_frame = app.active_frame
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, _ = self._start_loop_thread(app)
             try:
                 gate = threading.Event()
@@ -499,7 +501,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
         """get_state returns {} on close/timeout; async commands emit zero warnings."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
-            js_api = app_module._JsApi(app, sync_timeout=0.05)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app, sync_timeout=0.05)
             thread, _ = self._start_loop_thread(app)
             try:
                 # Non-closing live call succeeds.
@@ -540,7 +542,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
             try:
-                js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+                js_api = js_api_module.JsApi(app)
                 assert js_api.get_state()["view"] == "sync"
                 asyncio.run(app.on_close(destroy_window=False))
                 assert js_api.get_state() == {}
@@ -553,7 +555,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, loop_tid = self._start_loop_thread(app)
             try:
                 pick_threads: list[int] = []
@@ -586,7 +588,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
             orig_folder = frame.folder_path
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, _ = self._start_loop_thread(app)
             try:
 
@@ -616,7 +618,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
             orig_folder = frame.folder_path
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, _ = self._start_loop_thread(app)
             try:
 
@@ -646,7 +648,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
             orig_folder = frame.folder_path
-            js_api = app_module._JsApi(app, sync_timeout=0.05)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app, sync_timeout=0.05)
             thread, _ = self._start_loop_thread(app)
             try:
                 stalled = threading.Event()
@@ -685,7 +687,7 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
             orig_folder = frame.folder_path
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = js_api_module.JsApi(app)
             thread, _ = self._start_loop_thread(app)
             try:
                 stalled_for_close = threading.Event()
