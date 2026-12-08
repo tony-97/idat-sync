@@ -224,10 +224,16 @@ jobs:
           mkdir -p "${{ runner.temp }}/buildozer-cache"
           rm -rf .buildozer/android/platform/build-*/build/venv
           set +e
+          # shortcut: filters prerelease build-tools (kivy/buildozer#2067), remove once #2068 lands in kivy/buildozer:latest
           docker run --rm \
             -v "${{ github.workspace }}:/home/user/hostcwd" \
             -v "${{ runner.temp }}/buildozer-cache:/home/user/.buildozer" \
-            kivy/buildozer android debug
+            --entrypoint bash \
+            kivy/buildozer -c '
+              set -e
+              python3 -c "import pathlib, buildozer.targets.android as m; p = pathlib.Path(m.__file__); p.write_text(p.read_text().replace(\"build_tools_versions.append(parse(version))\", \"if not parse(version).is_prerelease: build_tools_versions.append(parse(version))\", 1))"
+              exec /usr/local/bin/entrypoint.sh android debug
+            '
           status=$?
           sudo chown -R "$(id -u):$(id -g)" .buildozer bin "${{ runner.temp }}/buildozer-cache" 2>/dev/null || true
           exit $status
