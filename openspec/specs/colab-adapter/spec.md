@@ -1,0 +1,43 @@
+# colab-adapter Specification
+
+## Purpose
+
+Provides a packaged Google Colab driving adapter (`src/idat_sync/colab/`) owning `ipywidgets` authentication and `Course` synchronization UI, idempotent two-pass Google Drive post-processing, lazy optional dependencies, and thin `colab.ipynb` launcher cells.
+
+## Requirements
+
+### Requirement: Idempotent two-pass Drive post-processing
+`postprocess_course_folder(course_folder, *, html_to_pdf=..., video_to_mp3=..., get_share_link=..., write_line=...)` in `src/idat_sync/colab/postprocess.py` SHALL convert stale `.html` -> `.pdf` and `video/*` -> `.mp3` in pass 1 (skipping when `mtime(source) <= mtime(output)`) and return deduplicated `(recordings, links)` Drive links in pass 2 (skipping `.html` and `video/*` sources). It MUST emit output via `write_line` without `print(...)` and lazy-load `moviepy`/`weasyprint`. Verified at `idat_sync.colab.postprocess.postprocess_course_folder` (`tests/test_colab.py`).
+
+#### Scenario: Converting stale HTML and video outputs before collecting deduplicated Drive links
+- **WHEN** `postprocess_course_folder` runs on a directory with `stale.html`, `fresh.html`, `stale.mp4`, `fresh.mp4`, and `notes.txt` using injected converters, link resolver, and `write_line`
+- **THEN** pass 1 converts only `stale.html` and `stale.mp4`, pass 2 returns `recordings` with `fresh.mp3` and `stale.mp3` links once each and `links` with `fresh.pdf`, `stale.pdf`, and `notes.txt` links once each (excluding `.html` and `.mp4`), and zero Colab optional dependencies are imported
+
+#### Scenario: Skipping video audio extraction when no audio track exists
+- **WHEN** the default `video_to_mp3` helper processes a video clip whose `.audio` attribute is `None`
+- **THEN** it closes the clip without writing an `.mp3`, emits a skip message via `write_line`, and returns `None`
+
+### Requirement: Interactive Colab login widget with injected AuthService
+`render_login(auth_service, *, write_line=...)` in `src/idat_sync/colab/widgets.py` SHALL short-circuit via `write_line` when `auth_service.get_credentials()` returns existing `Credentials`, otherwise display lazy-loaded `ipywidgets` login and MFA controls invoking `await auth_service.login(username, password, get_mfa_token)` and catching `IDATSyncError` without raising. The module MUST lazy-load `ipywidgets`/`IPython.display` via `importlib.import_module(...)` and MUST NOT call `print(...)`. Verified at `idat_sync.colab.widgets.render_login` (`tests/test_colab.py`).
+
+#### Scenario: Short-circuiting when Credentials exist and handling login errors
+- **WHEN** `render_login` runs with existing `Credentials`, or runs with missing `Credentials` and `auth_service.login` raises `IDATSyncError`
+- **THEN** existing `Credentials` emit the already-logged-in notice via `write_line` without rendering the form, and login `IDATSyncError` is caught and written via `write_line` while re-enabling the login button
+
+### Requirement: Interactive Colab Course sync widget with safe error handling
+`render_course_sync(auth_service, sync_service_factory, *, sync_root=Path("drive/MyDrive/sync"), postprocess=postprocess_course_folder, write_line=...)` in `src/idat_sync/colab/widgets.py` SHALL list enrolled `Course` items, sync the selected `Course` into `sync_root / safe_filename(course.name)` streaming `SyncEvent`s via `write_line`, and run `postprocess`. Sync MUST NOT call `invalidate_cache()`, MUST catch `IDATSyncError` (including `CredentialsExpiredError`), and MUST skip `postprocess` on sync error. Verified at `idat_sync.colab.widgets.render_course_sync` (`tests/test_colab.py`).
+
+#### Scenario: Syncing a selected Course and emitting post-processed Drive links
+- **WHEN** `render_course_sync` runs with valid `Credentials`, a fake `sync_service_factory` yielding `SyncEvent`s, and an injected `postprocess` returning `recordings` and `links`
+- **THEN** it syncs into `sync_root / safe_filename(course.name)` without calling `invalidate_cache()`, writes each `SyncEvent` plus `recordings` and `links` through `write_line`, and re-enables the sync button in `finally`
+
+#### Scenario: Skipping post-processing when IDATSyncError occurs during sync
+- **WHEN** `IDATSync.sync_course` raises `CredentialsExpiredError` or another `IDATSyncError` during Colab sync
+- **THEN** the error is caught and written via `write_line`, `postprocess` is NOT invoked, no unhandled traceback escapes, and the sync button is re-enabled
+
+### Requirement: Thin colab.ipynb Composition Root and optional Colab dependency extra
+`pyproject.toml` SHALL declare `colab = ["ipywidgets", "moviepy", "weasyprint"]` under `[project.optional-dependencies]` without modifying `[project].dependencies` or `buildozer.spec`. `colab.ipynb` Cell 1 SHALL install `idat-sync[colab]` via `%pip install -U` with `-y` on all `apt`/`apt-get install` commands (never `apt` for `weasyprint`), Cell 2 SHALL mount Drive and invoke `render_login(auth_service)`, and Cell 3 SHALL invoke `render_course_sync` with `partial(create_sync_service, config=config)`. Verified at `pyproject.toml`, `colab.ipynb`, and `tests/test_architecture.py`.
+
+#### Scenario: Validating Colab optional extra and thin notebook launcher cells
+- **WHEN** `pyproject.toml` and `colab.ipynb` are inspected by `tests/test_architecture.py`
+- **THEN** `[project.optional-dependencies].colab` lists `ipywidgets`, `moviepy`, and `weasyprint`, Buildozer dependency checks remain green without Colab extras, Cell 1 installs `idat-sync[colab]` with `-y` on all `apt-get install` lines, and Cells 2-3 delegate to `idat_sync.colab.widgets` without inline `postprocess_course_folder` or `invalidate_cache()` calls

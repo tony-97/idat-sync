@@ -12,7 +12,7 @@ frontend:
 
 global:
   layer-boundaries:
-    description: Four-layer package boundaries (domain, application, infrastructure, ui), hexagonal dependency inversion, and FileSystemPort rules
+    description: Five-package hexagonal boundaries (domain, application, infrastructure, ui, colab), dependency inversion, and FileSystemPort rules
 
 testing:
   composition-and-seams:

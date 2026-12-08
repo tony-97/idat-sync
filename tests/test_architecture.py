@@ -3,10 +3,7 @@
 import ast
 import importlib.metadata
 import json
-import mimetypes
-import os
 import re
-import tempfile
 import tomllib
 import unittest
 from pathlib import Path
@@ -15,6 +12,7 @@ FORBIDDEN_INNER_LAYER_IMPORTS: tuple[str, ...] = (
     "idat_sync.config",
     "idat_sync.infrastructure",
     "idat_sync.ui",
+    "idat_sync.colab",
     "requests",
     "httpx",
     "office365",
@@ -169,25 +167,41 @@ class TestArchitectureBoundaries(unittest.TestCase):
         ]
         assert violations == [], f"Forbidden infrastructure imports in ui: {violations}"
 
-    def test_ui_never_imports_bootstrap(self):
-        """Ensure src/idat_sync/ui never imports idat_sync.bootstrap."""
+    def test_ui_never_imports_bootstrap_or_colab(self):
+        """Ensure src/idat_sync/ui never imports bootstrap or colab."""
         src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
         violations = [
             f"{py_file.relative_to(src_root).as_posix()}:{lineno} imports {name}"
             for py_file in (src_root / "ui").rglob("*.py")
             for lineno, name in iter_module_imports(py_file)
-            if matches_prefix(name, ("idat_sync.bootstrap",))
+            if matches_prefix(name, ("idat_sync.bootstrap", "idat_sync.colab"))
         ]
-        assert violations == [], f"Forbidden bootstrap imports in ui: {violations}"
+        assert violations == [], (
+            f"Forbidden bootstrap/colab imports in ui: {violations}"
+        )
 
-    def test_bootstrap_never_imports_ui(self):
-        """Ensure src/idat_sync/bootstrap.py never imports driving adapters."""
+    def test_colab_never_imports_infrastructure_bootstrap_or_ui(self):
+        """Ensure src/idat_sync/colab never imports infrastructure, bootstrap, or ui."""
+        src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
+        violations = [
+            f"{py_file.relative_to(src_root).as_posix()}:{lineno} imports {name}"
+            for py_file in (src_root / "colab").rglob("*.py")
+            for lineno, name in iter_module_imports(py_file)
+            if matches_prefix(
+                name,
+                ("idat_sync.infrastructure", "idat_sync.bootstrap", "idat_sync.ui"),
+            )
+        ]
+        assert violations == [], f"Forbidden imports in colab: {violations}"
+
+    def test_bootstrap_never_imports_driving_adapters(self):
+        """Ensure src/idat_sync/bootstrap.py never imports ui or colab."""
         src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
         bootstrap_path = src_root / "bootstrap.py"
         violations = [
             f"bootstrap.py:{lineno} imports {name}"
             for lineno, name in iter_module_imports(bootstrap_path)
-            if matches_prefix(name, ("idat_sync.ui",))
+            if matches_prefix(name, ("idat_sync.ui", "idat_sync.colab"))
         ]
         assert violations == [], (
             f"Forbidden driving-adapter imports in bootstrap.py: {violations}"
@@ -210,7 +224,7 @@ class TestArchitectureBoundaries(unittest.TestCase):
         """Ensure layer __init__.py files contain only module docstrings, no imports."""
         src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
         violations: list[str] = []
-        for layer in ("application", "domain", "infrastructure"):
+        for layer in ("application", "domain", "infrastructure", "colab"):
             init_file = src_root / layer / "__init__.py"
             tree = ast.parse(
                 init_file.read_text(encoding="utf-8"), filename=str(init_file)
@@ -228,16 +242,22 @@ class TestArchitectureBoundaries(unittest.TestCase):
         )
 
     def test_colab_notebook_setup_cell_commands(self):
-        """Verify colab.ipynb cell 1 installs weasyprint via pip and apt uses -y."""
+        """Verify pyproject colab extra and colab.ipynb cell 1 setup commands."""
         project_root = Path(__file__).resolve().parent.parent
+        pyproject = tomllib.loads(
+            (project_root / "pyproject.toml").read_text(encoding="utf-8")
+        )
+        colab_extra = set(pyproject["project"]["optional-dependencies"]["colab"])
+        assert {"ipywidgets", "moviepy", "weasyprint"}.issubset(colab_extra)
+
         notebook = json.loads(
             (project_root / "colab.ipynb").read_text(encoding="utf-8")
         )
         code_cells = [c for c in notebook["cells"] if c.get("cell_type") == "code"]
         cell1_lines = [line.strip() for line in code_cells[0]["source"]]
-        pip_lines = [line for line in cell1_lines if line.startswith("%pip install")]
+        pip_lines = [line for line in cell1_lines if line.startswith("%pip install -U")]
         assert pip_lines
-        assert "weasyprint" in pip_lines[0]
+        assert "idat-sync[colab]" in pip_lines[0]
         assert not any("apt" in line and "weasyprint" in line for line in cell1_lines)
         apt_install_lines = [
             line
@@ -248,80 +268,23 @@ class TestArchitectureBoundaries(unittest.TestCase):
         for line in apt_install_lines:
             assert " -y " in line or line.endswith(" -y"), f"Missing -y: {line}"
 
-    def test_colab_notebook_two_pass_postprocessing(self):  # pylint: disable=too-many-locals
-        """Verify colab.ipynb cell 3 updates stale outputs and deduplicates links."""
+    def test_colab_notebook_thin_launcher_cells(self):
+        """Verify colab.ipynb cells 2-3 delegate to idat_sync.colab.widgets."""
         project_root = Path(__file__).resolve().parent.parent
         notebook = json.loads(
             (project_root / "colab.ipynb").read_text(encoding="utf-8")
         )
         code_cells = [c for c in notebook["cells"] if c.get("cell_type") == "code"]
+        cell2_source = "".join(code_cells[1]["source"])
         cell3_source = "".join(code_cells[2]["source"])
-        tree = ast.parse(cell3_source, filename="colab.ipynb:cell3")
-        fn_node = next(
-            (
-                node
-                for node in tree.body
-                if isinstance(node, ast.FunctionDef)
-                and node.name == "postprocess_course_folder"
-            ),
-            None,
-        )
-        assert fn_node is not None, (
-            "colab.ipynb cell 3 must define postprocess_course_folder"
-        )
-        converted_html: list[str] = []
-        converted_video: list[str] = []
-
-        def _fake_html_to_pdf(path: str) -> str:
-            converted_html.append(Path(path).name)
-            out = Path(path).with_suffix(".pdf")
-            out.write_bytes(b"new-pdf")
-            return str(out)
-
-        def _fake_video_to_mp3(path: str) -> str:
-            converted_video.append(Path(path).name)
-            out = Path(path).with_suffix(".mp3")
-            out.write_bytes(b"new-mp3")
-            return str(out)
-
-        namespace: dict[str, object] = {
-            "os": os,
-            "mimetypes": mimetypes,
-            "html_to_pdf": _fake_html_to_pdf,
-            "video_to_mp3": _fake_video_to_mp3,
-            "get_share_link": lambda p: f"link:{Path(p).name}",
-        }
-        exec(  # noqa: S102  # pylint: disable=exec-used
-            compile(ast.Module(body=[fn_node], type_ignores=[]), "colab", "exec"),
-            namespace,
-        )
-        postprocess = namespace["postprocess_course_folder"]
-        assert callable(postprocess)
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            mtimes = {
-                "stale.pdf": 100,
-                "stale.html": 200,
-                "fresh.html": 100,
-                "fresh.pdf": 200,
-                "stale.mp3": 100,
-                "stale.mp4": 200,
-                "fresh.mp4": 100,
-                "fresh.mp3": 200,
-                "notes.txt": 100,
-            }
-            for name, ts in mtimes.items():
-                p = root / name
-                p.write_bytes(b"x")
-                os.utime(p, (ts, ts))
-
-            recordings, links = postprocess(str(root))
-
-        assert converted_html == ["stale.html"]
-        assert converted_video == ["stale.mp4"]
-        assert sorted(recordings) == ["link:fresh.mp3", "link:stale.mp3"]
-        assert sorted(links) == ["link:fresh.pdf", "link:notes.txt", "link:stale.pdf"]
+        assert "drive.mount(" in cell2_source
+        assert "idat_sync.colab.widgets" in cell2_source
+        assert "render_login(" in cell2_source
+        assert "idat_sync.colab.widgets" in cell3_source
+        assert "render_course_sync(" in cell3_source
+        assert "partial(create_sync_service, config=config)" in cell3_source
+        assert "def postprocess_course_folder" not in cell3_source
+        assert "invalidate_cache" not in cell3_source
 
     def test_ci_workflow_gates_builds_behind_check_job(self):
         """Verify build_and_deploy.yml triggers, check job, and build gating."""
