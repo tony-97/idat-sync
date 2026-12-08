@@ -632,6 +632,7 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
             await driver.aclose()
 
         with (
+            patch.dict(os.environ, {"DISPLAY": ":0"}),
             patch(
                 "idat_sync.infrastructure.sharepoint_auth.subprocess.Popen",
                 return_value=fake_proc,
