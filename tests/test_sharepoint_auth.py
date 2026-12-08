@@ -646,6 +646,42 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
         assert cmd[3] == "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
         fake_proc.wait.assert_called_once()
 
+    def test_pywebview_driver_uses_xvfb_run_on_headless_linux(self) -> None:
+        """Wrap standalone worker with xvfb-run on Linux when DISPLAY is unset."""
+        responses = io.StringIO(json.dumps({"ok": True}) + "\n")
+        fake_proc = MagicMock()
+        fake_proc.stdin = io.StringIO()
+        fake_proc.stdout = responses
+        fake_proc.wait = MagicMock(return_value=0)
+        fake_webview = types.SimpleNamespace(windows=[])
+
+        async def _exercise() -> None:
+            driver = PyWebviewDriver()
+            await driver.goto(
+                "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
+            )
+            await driver.aclose()
+
+        with (
+            patch.object(sys, "platform", "linux"),
+            patch.dict(os.environ, {}, clear=True),
+            patch(
+                "idat_sync.infrastructure.sharepoint_auth.shutil.which",
+                return_value="/usr/bin/xvfb-run",
+            ),
+            patch(
+                "idat_sync.infrastructure.sharepoint_auth.subprocess.Popen",
+                return_value=fake_proc,
+            ) as mock_popen,
+            patch.dict("sys.modules", {"webview": fake_webview}),
+        ):
+            asyncio.run(_exercise())
+
+        cmd = mock_popen.call_args.args[0]
+        assert cmd[:2] == ["xvfb-run", "-a"]
+        assert cmd[3:5] == ["-m", "idat_sync.infrastructure.sharepoint_auth"]
+        assert cmd[5] == "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
+
     def test_standalone_worker_runs_start_on_main_thread_and_hides_window(
         self,
     ) -> None:
@@ -661,6 +697,12 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
 
         start_calls: list[tuple[bool, dict[str, Any]]] = []
 
+        def _fake_hide() -> None:
+            if not start_calls:
+                raise RuntimeError("Main window failed to start")
+
+        mock_window.hide.side_effect = _fake_hide
+
         def _fake_start(func: Any, *args: Any, **kwargs: Any) -> None:
             start_calls.append(
                 (threading.current_thread() is threading.main_thread(), kwargs)
@@ -668,8 +710,15 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
             if callable(func):
                 func(*args)
 
+        windows: list[Any] = []
+
+        def _fake_create_window(*_args: Any, **_kwargs: Any) -> Any:
+            windows.append(mock_window)
+            return mock_window
+
         fake_webview = types.SimpleNamespace(
-            create_window=MagicMock(return_value=mock_window),
+            windows=windows,
+            create_window=MagicMock(side_effect=_fake_create_window),
             start=MagicMock(side_effect=_fake_start),
         )
         stdin = io.StringIO(

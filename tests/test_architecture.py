@@ -248,7 +248,8 @@ class TestArchitectureBoundaries(unittest.TestCase):
             (project_root / "pyproject.toml").read_text(encoding="utf-8")
         )
         colab_extra = set(pyproject["project"]["optional-dependencies"]["colab"])
-        assert {"ipywidgets", "moviepy", "weasyprint"}.issubset(colab_extra)
+        assert {"moviepy", "weasyprint"}.issubset(colab_extra)
+        assert not any(dep.startswith("ipywidgets") for dep in colab_extra)
 
         notebook = json.loads(
             (project_root / "colab.ipynb").read_text(encoding="utf-8")
@@ -279,7 +280,7 @@ class TestArchitectureBoundaries(unittest.TestCase):
         cell3_source = "".join(code_cells[2]["source"])
         assert "drive.mount(" in cell2_source
         assert "idat_sync.colab.widgets" in cell2_source
-        assert "render_login(" in cell2_source
+        assert "await render_login(" in cell2_source
         assert "idat_sync.colab.widgets" in cell3_source
         assert "render_course_sync(" in cell3_source
         assert "partial(create_sync_service, config=config)" in cell3_source

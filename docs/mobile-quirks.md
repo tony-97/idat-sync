@@ -75,3 +75,27 @@ Catalog of runtime, WebView, OS integration, and packaging quirks hit during the
 - **Android quirk:** Uncaught non-`IDATSyncError` exceptions inside `_JsApi._schedule` (`asyncio.run_coroutine_threadsafe`) vanished silently while resetting login UI state, hiding missing-dep and bridge errors on-device.
 - **Android fix:** `LoginFrame.do_login` catches unexpected `Exception`, logs the traceback, and surfaces an error banner in the UI.
 - **iOS action:** Preserve catch-log-and-surface handling across all scheduled coroutines (`LoginFrame`, `SyncFrame`) and ensure `config.log_file` is accessible (e.g., via Files app / export) since iOS logs are harder to grab than `adb logcat`.
+
+---
+
+## 4. Headless Linux & Google Colab (`src/idat_sync/infrastructure/sharepoint_auth.py`, `src/idat_sync/colab/widgets.py`)
+
+### 4.1 `webview.create_window()` mutates `webview.windows` before `webview.start()`
+- **Linux/macOS quirk:** `pywebview.create_window(...)` appends the new window to `webview.windows` immediately. Checking `if getattr(webview, "windows", None): window.hide()` *after* `create_window()` is always truthy — even in `_run_standalone_worker` before `webview.start()` has run — which raises `WebViewException('Main window failed to start')`.
+- **Fix:** Check `had_windows = bool(getattr(webview, "windows", None))` *before* `webview.create_window(...)`, and only call `window.hide()` immediately for dynamic secondary windows (`if had_windows:`). The standalone worker hides its primary window inside the `webview.start(_serve, ...)` callback instead.
+
+### 4.2 Headless Linux (`DISPLAY` unset) requires `xvfb-run` for `_SubprocessWorker`
+- **Colab/headless Linux quirk:** `pywebview` with GTK/WebKit requires an X11 display; even with `xvfb` installed via `apt-get`, spawning `[sys.executable, "-m", "idat_sync.infrastructure.sharepoint_auth", ...]` directly fails without `DISPLAY`.
+- **Fix:** `_SubprocessWorker.__init__` prefixes the subprocess command with `xvfb-run -a` when `sys.platform.startswith("linux")`, `DISPLAY` is unset, and `shutil.which("xvfb-run")` succeeds.
+
+### 4.3 Colab `ipywidgets` `on_click` lifecycle & `input()` restriction (`src/idat_sync/colab/widgets.py`)
+- **Colab quirks:**
+  - Google Colab stops streaming widget state/output updates to the browser as soon as an `on_click` callback returns (`status: idle`), so `asyncio.create_task(...)` and detached `threading.Thread` updates sit buffered until another cell or click occurs.
+  - Inside `on_click`, `input()` raises `EOFError` because Colab only allows `stdin_request` prompts during normal cell execution (`execute_request`), not inside widget `comm_msg` callbacks.
+- **Fix:**
+  - `render_login` is an `async def` awaited directly in Cell 2 (`await render_login(auth_service)`) using native cell `input()` and `getpass.getpass()` for username, password, and MFA code.
+  - `render_course_sync` keeps the `ipywidgets` `Dropdown` + `Button` + `Output`, running `asyncio.run(...)` on a daemon worker thread while `on_click` stays active draining a `queue.Queue` on the main thread inside `with sync_output:`.
+
+### 4.4 Colab runtime corruption from `ipywidgets` in `[project.optional-dependencies].colab`
+- **Colab quirk:** Google Colab pins `ipywidgets==7.7.1`, `widgetsnbextension==3.6.10`, `traitlets==5.7.1`, and `ipython==7.34.0` (`google-colab 1.0.0 requires ipython==7.34.0`). Listing `"ipywidgets"` in `[project.optional-dependencies].colab` causes `%pip install -U "idat-sync[colab] @ ..."` to upgrade `ipywidgets` to `8.x` and `ipython` to `9.x`, breaking Colab's runtime and widget manager.
+- **Fix:** Omit `ipywidgets` from `[project.optional-dependencies].colab` (keep `colab = ["moviepy", "weasyprint"]`), relying on Colab's pre-installed `ipywidgets==7.7.1` just like `google.colab` and `IPython`. Also note that `%pip install -U` may skip reinstalling newer git commits when `pyproject.toml` version stays at `1.0.0`; use `--force-reinstall --no-cache-dir` (or reset the runtime) when testing unreleased commits.

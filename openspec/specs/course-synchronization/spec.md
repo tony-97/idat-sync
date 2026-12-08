@@ -626,11 +626,11 @@ All raw technical error strings SHALL continue to be logged in full to the confi
 - **THEN** `index.html` wires `open_file` on `Synced`/`Completed` rows in `CourseMain` and `Finished` rows in `ActivityPanel`, and `buildozer.spec` declares `androidx.core:core` and `FileProvider` manifest metadata for `.fileprovider`
 
 ### Requirement: Non-interactive Colab setup and idempotent Drive post-processing
-`colab.ipynb` cell 1 SHALL install `idat-sync[colab]` via `%pip install -U` (with `weasyprint`, `moviepy`, and `ipywidgets` declared in `pyproject.toml` `[project.optional-dependencies].colab`), MUST NOT install `weasyprint` via `apt`, and SHALL pass `-y` to every `apt-get install` command. `idat_sync.colab.postprocess.postprocess_course_folder` SHALL run stale `.html`/video conversions in pass 1 and collect deduplicated Drive links in pass 2. Verified at `pyproject.toml`, `colab.ipynb`, `tests/test_architecture.py`, and `tests/test_colab.py`.
+`colab.ipynb` cell 1 SHALL install `idat-sync[colab]` via `%pip install -U` (with `weasyprint` and `moviepy` declared in `pyproject.toml` `[project.optional-dependencies].colab`, omitting `ipywidgets` so Colab's pinned runtime is preserved), MUST NOT install `weasyprint` via `apt`, and SHALL pass `-y` to every `apt-get install` command. `idat_sync.colab.postprocess.postprocess_course_folder` SHALL run stale `.html`/video conversions in pass 1 and collect deduplicated Drive links in pass 2. Verified at `pyproject.toml`, `colab.ipynb`, `tests/test_architecture.py`, and `tests/test_colab.py`.
 
 #### Scenario: Running Colab setup cell non-interactively with Python weasyprint
 - **WHEN** `pyproject.toml` and cell 1 of `colab.ipynb` are inspected
-- **THEN** `%pip install -U` installs `idat-sync[colab]`, `[project.optional-dependencies].colab` includes `weasyprint`, `moviepy`, and `ipywidgets`, no `apt install weasyprint` command exists, and every `apt`/`apt-get install` command includes `-y` (`!apt-get install -y xattr`)
+- **THEN** `%pip install -U` installs `idat-sync[colab]`, `[project.optional-dependencies].colab` includes `weasyprint` and `moviepy` without `ipywidgets`, no `apt install weasyprint` command exists, and every `apt`/`apt-get install` command includes `-y` (`!apt-get install -y xattr`)
 
 #### Scenario: Converting updated HTML and video files before collecting deduplicated Drive links
 - **WHEN** `idat_sync.colab.postprocess.postprocess_course_folder` runs on a folder containing an `.html` file newer than its existing `.pdf` and a video file newer than its existing `.mp3`

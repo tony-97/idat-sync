@@ -32,7 +32,7 @@ Issues = "https://github.com/tony-97/idat-sync/issues"
 [project.optional-dependencies]
 linux = ["pywebview[gtk]"]
 android = ["pywebview[android]"]
-colab = ["ipywidgets", "moviepy", "weasyprint"]
+colab = ["moviepy", "weasyprint"]
 
 [project.gui-scripts]
 idat_sync = "idat_sync.main:main"

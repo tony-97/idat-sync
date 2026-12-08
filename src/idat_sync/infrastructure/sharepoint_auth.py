@@ -9,6 +9,8 @@ import fnmatch
 import importlib
 import json
 import logging
+import os
+import shutil
 import subprocess
 import sys
 import time
@@ -136,9 +138,10 @@ def _create_hidden_window(webview: Any, url: str) -> Any:  # noqa: ANN401
             events.before_show += lambda: _cloak_win32_window(window)
         _cloak_win32_window(window)
         return window
+    had_windows = bool(getattr(webview, "windows", None))
     window = webview.create_window("", url, hidden=True)
     # Linux GTK dynamic secondary windows ignore hidden=True once running.
-    if getattr(webview, "windows", None):
+    if had_windows:
         window.hide()
     return window
 
@@ -234,8 +237,15 @@ class _SubprocessWorker:
     def __init__(self, initial_url: str) -> None:
         # pywebview.start() requires the main thread; isolate standalone CLI auth
         # in a child process so asyncio.run() can remain on the caller's main thread.
+        cmd = [sys.executable, "-m", __name__, initial_url]
+        if (
+            sys.platform.startswith("linux")
+            and not os.environ.get("DISPLAY")
+            and shutil.which("xvfb-run")
+        ):
+            cmd = ["xvfb-run", "-a", *cmd]
         self._proc = subprocess.Popen(  # noqa: S603  # pylint: disable=consider-using-with
-            [sys.executable, "-m", __name__, initial_url],
+            cmd,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,

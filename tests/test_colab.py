@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import sys
 import tempfile
@@ -301,85 +300,64 @@ class TestColabLoginWidgets(unittest.IsolatedAsyncioTestCase):
     """Verify render_login short-circuit, interactive MFA, and error handling."""
 
     async def test_render_login_short_circuits_when_credentials_exist(self) -> None:
-        """Emit already-logged-in notice without importing ipywidgets."""
+        """Emit already-logged-in notice without prompting for credentials."""
         auth = _FakeAuthService(credentials=cast("Credentials", {"token": "tok"}))
         lines: list[str] = []
 
-        with patch(
-            "idat_sync.colab.widgets.importlib.import_module",
-            side_effect=AssertionError("Should not import ipywidgets"),
-        ):
-            render_login(auth, write_line=lines.append)  # type: ignore[arg-type]
+        def fail_prompt(_prompt: str) -> str:
+            raise AssertionError("Should not prompt when already logged in")
+
+        await render_login(
+            auth,  # type: ignore[arg-type]
+            read_input=fail_prompt,
+            read_password=fail_prompt,
+            write_line=lines.append,
+        )
 
         assert lines == [
             "Already logged in. Run the next cell to select a course and sync."
         ]
 
     async def test_render_login_interactive_mfa_flow(self) -> None:
-        """Collect username, password, and MFA token and invoke auth_service.login."""
+        """Prompt for username, password, and MFA via cell stdin and invoke login."""
         auth = _FakeAuthService(credentials=None)
-        displayed, fake_import = _make_stub_colab_importer()
+        prompts: list[str] = []
+        answers = iter([" student@idat.edu.pe ", " 123456 "])
         lines: list[str] = []
 
-        with patch(
-            "idat_sync.colab.widgets.importlib.import_module",
-            side_effect=fake_import,
-        ):
-            render_login(auth, write_line=lines.append)  # type: ignore[arg-type]
+        def fake_input(prompt: str) -> str:
+            prompts.append(prompt)
+            return next(answers)
 
-        root_vbox = displayed[0]
-        assert isinstance(root_vbox, _StubWidget)
-        assert isinstance(root_vbox.children[0], _StubWidget)
-        assert isinstance(root_vbox.children[1], _StubWidget)
-        login_btn = root_vbox.children[2]
-        mfa_box = root_vbox.children[3]
-        assert isinstance(login_btn, _StubWidget)
-        assert isinstance(mfa_box, _StubWidget)
+        def fake_password(prompt: str) -> str:
+            prompts.append(prompt)
+            return "secret"
 
-        root_vbox.children[0].value = " student@idat.edu.pe "
-        root_vbox.children[1].value = "secret"
-        login_btn.click()
-        await asyncio.sleep(0)
-
-        assert login_btn.disabled is True
-        mfa_hbox = mfa_box.children[0]
-        assert isinstance(mfa_hbox, _StubWidget)
-        assert isinstance(mfa_hbox.children[0], _StubWidget)
-        assert isinstance(mfa_hbox.children[1], _StubWidget)
-        mfa_hbox.children[0].value = " 123456 "
-        mfa_hbox.children[1].click()
-        await asyncio.sleep(0)
+        await render_login(
+            auth,  # type: ignore[arg-type]
+            read_input=fake_input,
+            read_password=fake_password,
+            write_line=lines.append,
+        )
 
         assert auth.login_calls == [("student@idat.edu.pe", "secret", "123456")]
-        assert login_btn.disabled is False
-        assert mfa_box.children == ()
+        assert len(prompts) == 3
         assert any("Login successful!" in line for line in lines)
 
-    async def test_render_login_catches_idat_sync_error_and_reenables(self) -> None:
-        """Report IDATSyncError via write_line and re-enable the login button."""
+    async def test_render_login_catches_idat_sync_error(self) -> None:
+        """Report IDATSyncError via write_line without raising."""
         auth = _FakeAuthService(
             credentials=None, error=IDATSyncError("IP temporarily blocked")
         )
-        displayed, fake_import = _make_stub_colab_importer()
         lines: list[str] = []
 
-        with patch(
-            "idat_sync.colab.widgets.importlib.import_module",
-            side_effect=fake_import,
-        ):
-            render_login(auth, write_line=lines.append)  # type: ignore[arg-type]
+        await render_login(
+            auth,  # type: ignore[arg-type]
+            read_input=lambda _p: "student@idat.edu.pe",
+            read_password=lambda _p: "secret",
+            write_line=lines.append,
+        )
 
-        root_vbox = displayed[0]
-        assert isinstance(root_vbox, _StubWidget)
-        _, _, login_btn, mfa_box, _ = root_vbox.children
-        assert isinstance(login_btn, _StubWidget)
-        assert isinstance(mfa_box, _StubWidget)
-
-        login_btn.click()
-        await asyncio.sleep(0)
-
-        assert login_btn.disabled is False
-        assert mfa_box.children == ()
         assert any("Login failed: IP temporarily blocked" in line for line in lines)
         assert any("datacenter IP" in line for line in lines)
 
@@ -482,7 +460,6 @@ class TestColabCourseSyncWidgets(unittest.IsolatedAsyncioTestCase):
         assert root_vbox.children[0].options == [("[42] Cálculo: II", course)]
 
         root_vbox.children[1].click()
-        await asyncio.sleep(0)
 
         assert fake_sync.synced_to == [(42, sync_root / "Calculo II")]
         assert postprocess_calls == [sync_root / "Calculo II"]
@@ -530,7 +507,6 @@ class TestColabCourseSyncWidgets(unittest.IsolatedAsyncioTestCase):
             assert isinstance(root_vbox, _StubWidget)
             assert isinstance(root_vbox.children[1], _StubWidget)
             root_vbox.children[1].click()
-            await asyncio.sleep(0)
 
             assert postprocess_called is False
             assert root_vbox.children[1].disabled is False
