@@ -163,6 +163,8 @@ def _create_hidden_window(webview: Any, url: str) -> Any:  # noqa: ANN401
 
 def _run_standalone_worker(initial_url: str, stdin: TextIO, stdout: TextIO) -> None:
     """Run a hidden pywebview window on the main thread controlled via JSON lines."""
+    if stdout is sys.stdout:
+        sys.stdout = sys.stderr
     webview = importlib.import_module("webview")
     window = _create_hidden_window(webview, initial_url)
 
@@ -272,13 +274,22 @@ class _SubprocessWorker:
     def _read_response(self) -> Any:  # noqa: ANN401
         if self._proc.stdout is None:
             raise RuntimeError("Standalone pywebview worker is not running")
-        line = self._proc.stdout.readline()
-        if not line:
-            raise RuntimeError("Standalone pywebview worker exited unexpectedly")
-        resp = json.loads(line)
-        if not resp.get("ok"):
-            raise RuntimeError(resp.get("error", "Standalone pywebview worker failed"))
-        return resp.get("result")
+        while True:
+            line = self._proc.stdout.readline()
+            if not line:
+                raise RuntimeError("Standalone pywebview worker exited unexpectedly")
+            try:
+                resp = json.loads(line)
+            except json.JSONDecodeError:
+                _logger.debug("Ignoring non-JSON worker stdout: %s", line.rstrip())
+                continue
+            if not isinstance(resp, dict) or "ok" not in resp:
+                continue
+            if not resp.get("ok"):
+                raise RuntimeError(
+                    resp.get("error", "Standalone pywebview worker failed")
+                )
+            return resp.get("result")
 
     def _rpc(self, payload: dict[str, Any]) -> Any:  # noqa: ANN401
         if self._proc.stdin is None:

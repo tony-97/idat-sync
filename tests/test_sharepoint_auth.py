@@ -645,7 +645,9 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
     ) -> None:
         """Spawn a standalone subprocess worker when no GUI windows exist."""
         responses = io.StringIO(
-            json.dumps({"ok": True})
+            "libEGL warning: DRI2: failed to authenticate\n"
+            + json.dumps({"ok": True})
+            + "\n"
             + "\n"
             + json.dumps({"ok": True, "result": "https://contoso.sharepoint.com/"})
             + "\n"
