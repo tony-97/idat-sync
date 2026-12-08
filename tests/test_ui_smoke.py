@@ -40,6 +40,18 @@ _RESULT_RE = re.compile(
 _HARNESS_TEMPLATE = """<script>
 (function () {{
   const errors = [];
+  const warns = [];
+  const consoleErrors = [];
+  const origWarn = console.warn.bind(console);
+  const origError = console.error.bind(console);
+  console.warn = (...a) => {{
+    warns.push(a.map(String).join(" "));
+    origWarn(...a);
+  }};
+  console.error = (...a) => {{
+    consoleErrors.push(a.map(String).join(" "));
+    origError(...a);
+  }};
   window.addEventListener("error", (e) => {{
     errors.push("error: " + (e.message || e.error));
   }});
@@ -48,14 +60,13 @@ _HARNESS_TEMPLATE = """<script>
   }});
   const initialState = {initial_state};
   const apiCalls = [];
-  window.pywebview = {{
-    api: new Proxy({{ get_state: () => initialState }}, {{
-      get(target, prop) {{
-        if (prop in target) return target[prop];
-        return (...args) => {{ apiCalls.push([String(prop), ...args]); }};
-      }},
-    }}),
+  const pushState = (detail) => {{
+    window.dispatchEvent(new CustomEvent("idat:state", {{ detail }}));
   }};
+  const pushProgress = (detail) => {{
+    window.dispatchEvent(new CustomEvent("idat:progress", {{ detail }}));
+  }};
+  {pre_mount_js}
   const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
   const setInput = async (el, value) => {{
     el.value = value;
@@ -81,7 +92,13 @@ _HARNESS_TEMPLATE = """<script>
       const out = document.createElement("script");
       out.id = "__smoke_result__";
       out.type = "application/json";
-      out.textContent = JSON.stringify({{ data, apiCalls, errors }}).replace(
+      out.textContent = JSON.stringify({{
+        data,
+        apiCalls,
+        errors,
+        warns,
+        consoleErrors,
+      }}).replace(
         /</g,
         "\\\\u003c",
       );
@@ -90,6 +107,17 @@ _HARNESS_TEMPLATE = """<script>
   }});
 }})();
 </script>"""
+
+_DEFAULT_PRE_MOUNT_JS = """
+  window.pywebview = {
+    api: new Proxy({ get_state: () => initialState }, {
+      get(target, prop) {
+        if (prop in target) return target[prop];
+        return (...args) => { apiCalls.push([String(prop), ...args]); };
+      },
+    }),
+  };
+"""
 
 
 def _find_chromium() -> str | None:
@@ -130,24 +158,25 @@ def _base_state(**overrides: Any) -> dict[str, Any]:
 def _run_ui_scenario(
     initial_state: dict[str, Any],
     scenario_js: str,
+    *,
+    pre_mount_js: str = _DEFAULT_PRE_MOUNT_JS,
 ) -> tuple[dict[str, Any], list[list[Any]]]:
     """Run ``scenario_js`` against compiled index.html in headless Chromium."""
     assert _CHROMIUM_BIN is not None
-    state_json = json.dumps(initial_state).replace("<", r"\u003c")
     harness = _HARNESS_TEMPLATE.format(
-        initial_state=state_json,
+        initial_state=json.dumps(initial_state).replace("<", r"\u003c"),
+        pre_mount_js=pre_mount_js,
         scenario_js=scenario_js,
     )
     html = load_ui_html().replace("<head>", f"<head>{harness}", 1)
     with tempfile.TemporaryDirectory() as tmpdir:
-        tmp = Path(tmpdir)
-        page = tmp / "index.html"
+        page = Path(tmpdir) / "index.html"
         page.write_text(html, encoding="utf-8")
         cmd = [
             _CHROMIUM_BIN,
             "--headless=new",
             "--disable-gpu",
-            f"--user-data-dir={tmp / 'profile'}",
+            f"--user-data-dir={Path(tmpdir) / 'profile'}",
             "--virtual-time-budget=3000",
             "--dump-dom",
         ]
@@ -179,6 +208,9 @@ class TestCompiledUiSmoke(unittest.TestCase):
     def test_login_and_mfa_flow(self) -> None:
         """Validate login/MFA form errors, submissions, and MFA cancellation."""
         scenario = """
+        data.noLegacyGlobals = (
+          !("__onPythonState" in window) && !("__onFileProgress" in window)
+        );
         const form = document.querySelector("form");
         data.hasSignIn = document.body.innerText.includes("Sign in to IDAT Sync");
         form.requestSubmit();
@@ -194,7 +226,7 @@ class TestCompiledUiSmoke(unittest.TestCase):
         form.requestSubmit();
         await tick();
 
-        window.__onPythonState({ ...initialState, mfa_open: true });
+        pushState({ ...initialState, mfa_open: true });
         await tick();
         data.hasMfaTitle = document.body.innerText.includes(
           "Enter your verification code",
@@ -216,6 +248,7 @@ class TestCompiledUiSmoke(unittest.TestCase):
         """
         data, calls = _run_ui_scenario(_base_state(), scenario)
         assert data == {
+            "noLegacyGlobals": True,
             "hasSignIn": True,
             "missingCredsErr": True,
             "callsAfterEmpty": 0,
@@ -228,8 +261,8 @@ class TestCompiledUiSmoke(unittest.TestCase):
             ["cancel_mfa"],
         ]
 
-    def test_workspace_courses_progress_and_actions(self) -> None:
-        """Render Course files, live progress, filters, open_file, and toggles."""
+    def test_workspace_courses_batched_progress_pruning_and_actions(self) -> None:
+        """Render Course files, batched progress, active pruning, and actions."""
         course = {
             "id": 101,
             "name": "Algorithms",
@@ -237,7 +270,7 @@ class TestCompiledUiSmoke(unittest.TestCase):
             "in_progress": True,
             "checked": True,
             "status": "Syncing",
-            "progress": "1/3",
+            "progress": "1/4",
             "open": True,
             "children": [
                 {
@@ -255,6 +288,18 @@ class TestCompiledUiSmoke(unittest.TestCase):
                             "status": "Downloading",
                             "percent": 25,
                             "downloaded": 2500,
+                            "total": 10000,
+                            "speed_bps": 102400,
+                            "error": "",
+                        },
+                        {
+                            "id": "file-4",
+                            "type": "file",
+                            "name": "lecture.mp4",
+                            "rel_path": "Week 1/lecture.mp4",
+                            "status": "Downloading",
+                            "percent": 10,
+                            "downloaded": 1000,
                             "total": 10000,
                             "speed_bps": 102400,
                             "error": "",
@@ -311,7 +356,18 @@ class TestCompiledUiSmoke(unittest.TestCase):
                         "total": 10000,
                         "percent": 25,
                         "speed_bps": 102400,
-                    }
+                    },
+                    {
+                        "id": "file-4",
+                        "course_id": 101,
+                        "course_name": "Algorithms",
+                        "name": "lecture.mp4",
+                        "rel_path": "Week 1/lecture.mp4",
+                        "downloaded": 1000,
+                        "total": 10000,
+                        "percent": 10,
+                        "speed_bps": 102400,
+                    },
                 ],
                 "queued": [],
                 "finished": [],
@@ -321,17 +377,43 @@ class TestCompiledUiSmoke(unittest.TestCase):
         scenario = """
         data.hasCourse = document.body.innerText.includes("Algorithms");
         data.hasFolder = document.body.innerText.includes("Week 1");
-        window.__onFileProgress({
-          id: "file-1",
-          course_id: 101,
-          downloaded: 7500,
-          total: 10000,
-          percent: 75,
-          speed_bps: 204800,
+        pushProgress({
+          "file-1": {
+            id: "file-1",
+            course_id: 101,
+            downloaded: 7500,
+            total: 10000,
+            percent: 75,
+            speed_bps: 204800,
+          },
+          "file-4": {
+            id: "file-4",
+            course_id: 101,
+            downloaded: 4000,
+            total: 10000,
+            percent: 40,
+            speed_bps: 102400,
+          },
         });
         await tick();
-        const dlRow = document.querySelector('[data-file-id="file-1"]');
-        data.liveProgress75 = dlRow.textContent.includes("75%");
+        const dlRow1 = document.querySelector('[data-file-id="file-1"]');
+        const dlRow4 = document.querySelector('[data-file-id="file-4"]');
+        data.liveProgress75 = dlRow1.textContent.includes("75%");
+        data.liveProgress40 = dlRow4.textContent.includes("40%");
+
+        // Prune file-1 while has_active_tasks remains true (only file-4 downloading).
+        pushState({
+          ...initialState,
+          activity: {
+            ...initialState.activity,
+            downloading: [initialState.activity.downloading[1]],
+          },
+        });
+        await tick();
+        // file-1 was pruned from progressById so it falls back to state's 25%,
+        // while file-4 retains its live 40%.
+        data.prunedFile1BackTo25 = dlRow1.textContent.includes("25%");
+        data.retainedFile4At40 = dlRow4.textContent.includes("40%");
 
         const syncedRow = document.querySelector('[data-file-id="file-2"]');
         data.syncedTabindex = syncedRow.getAttribute("tabindex");
@@ -351,7 +433,7 @@ class TestCompiledUiSmoke(unittest.TestCase):
 
         const recBtn = document.querySelector("[aria-pressed]");
         data.ariaPressed = recBtn.getAttribute("aria-pressed");
-        window.__onPythonState({
+        pushState({
           ...initialState,
           is_syncing: false,
           has_active_tasks: false,
@@ -365,6 +447,9 @@ class TestCompiledUiSmoke(unittest.TestCase):
             "hasCourse": True,
             "hasFolder": True,
             "liveProgress75": True,
+            "liveProgress40": True,
+            "prunedFile1BackTo25": True,
+            "retainedFile4At40": True,
             "syncedTabindex": "0",
             "filteredHidesNew": True,
             "filteredKeepsSynced": True,
@@ -398,9 +483,9 @@ class TestCompiledUiSmoke(unittest.TestCase):
         await tick();
         data.toggledTheme = document.documentElement.dataset.theme;
 
-        window.__onPythonState({ ...initialState, locale: "es", theme: "light" });
+        pushState({ ...initialState, locale: "es", theme: "light" });
         await tick();
-        window.__onPythonState({ ...initialState, locale: "en", theme: "dark" });
+        pushState({ ...initialState, locale: "en", theme: "dark" });
         await tick();
         data.restoredLang = document.documentElement.lang;
         data.restoredTheme = document.documentElement.dataset.theme;
@@ -419,6 +504,67 @@ class TestCompiledUiSmoke(unittest.TestCase):
             ["set_locale", "es"],
             ["set_theme", "light"],
         ]
+
+    def test_stale_hydration_discarded_when_idat_state_arrives_first(self) -> None:
+        """Discard late get_state() response if idat:state arrived in flight."""
+        pre_mount = """
+        let resolveGetState;
+        window.__resolveGetState = (val) => resolveGetState(val);
+        window.pywebview = {
+          api: {
+            get_state: () => new Promise((res) => { resolveGetState = res; }),
+          },
+        };
+        """
+        scenario = """
+        pushState({ ...initialState, view: "login", mfa_open: true });
+        await tick();
+        data.pushedMfaVisible = document.body.innerText.includes(
+          "Enter your verification code",
+        );
+        window.__resolveGetState({ ...initialState, view: "login", mfa_open: false });
+        await tick();
+        data.stillMfaAfterStaleHydrate = document.body.innerText.includes(
+          "Enter your verification code",
+        );
+        """
+        data, _calls = _run_ui_scenario(_base_state(), scenario, pre_mount_js=pre_mount)
+        assert data == {
+            "pushedMfaVisible": True,
+            "stillMfaAfterStaleHydrate": True,
+        }
+
+    def test_pre_ready_warn_and_rejected_promise_console_error(self) -> None:
+        """Log console.warn before pywebviewready and console.error on rejection."""
+        pre_mount = """
+        // Intentionally leave window.pywebview undefined until scenario injects it.
+        """
+        scenario = """
+        pushState({ ...initialState, view: "login", locale: "en", theme: "dark" });
+        await tick();
+        // Click theme toggle before pywebview.api exists -> warns without throwing.
+        buttonByTitle("Toggle theme").click();
+        await tick();
+        data.warnedPreReady = warns.some((w) => w.includes("set_theme"));
+
+        // Inject pywebview.api whose set_theme rejects, then fire pywebviewready.
+        window.pywebview = {
+          api: {
+            get_state: () => initialState,
+            set_theme: () => Promise.reject(new Error("boom-theme")),
+          },
+        };
+        window.dispatchEvent(new Event("pywebviewready"));
+        await tick();
+        buttonByTitle("Toggle theme").click();
+        await tick();
+        data.loggedRejectError = consoleErrors.some((e) => e.includes("set_theme"));
+        """
+        data, _calls = _run_ui_scenario(_base_state(), scenario, pre_mount_js=pre_mount)
+        assert data == {
+            "warnedPreReady": True,
+            "loggedRejectError": True,
+        }
 
 
 if __name__ == "__main__":

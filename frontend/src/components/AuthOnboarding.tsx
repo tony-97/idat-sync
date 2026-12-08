@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { Show, createSignal, type Component } from "solid-js";
-import { appState, callApi } from "../bridge";
+import { api, appState } from "../bridge";
 import { t, tMessage } from "../i18n";
 import { toggleTheme } from "../theme";
 import { Icon, Spinner } from "./Icons";
@@ -65,7 +65,7 @@ export const AuthOnboarding: Component = () => {
       return;
     }
     setLocalErr("");
-    callApi("login", u, p);
+    void api.login(u, p);
   };
 
   const submitMfa = (e: SubmitEvent) => {
@@ -76,7 +76,7 @@ export const AuthOnboarding: Component = () => {
       return;
     }
     setLocalErr("");
-    callApi("submit_mfa", code);
+    void api.submit_mfa(code);
     setMfaCode("");
   };
 
@@ -97,7 +97,7 @@ export const AuthOnboarding: Component = () => {
             size="icon"
             title={t("sidebar.logout")}
             disabled={appState.is_syncing}
-            onClick={() => callApi("logout")}
+            onClick={() => void api.logout()}
           >
             <Icon name="logout" />
           </Button>
@@ -142,7 +142,7 @@ export const AuthOnboarding: Component = () => {
                   onClick={() => {
                     setMfaCode("");
                     setLocalErr("");
-                    callApi("cancel_mfa");
+                    void api.cancel_mfa();
                   }}
                 >
                   {t("auth.mfaCancel")}
@@ -229,7 +229,7 @@ export const AuthOnboarding: Component = () => {
                     <Button
                       variant="primary"
                       size="lg"
-                      onClick={() => callApi("browse_folder")}
+                      onClick={() => void api.browse_folder()}
                     >
                       {t("onboarding.chooseFolder")}
                     </Button>
@@ -238,13 +238,13 @@ export const AuthOnboarding: Component = () => {
                   <Button
                     variant="primary"
                     size="lg"
-                    onClick={() => callApi("retry_load")}
+                    onClick={() => void api.retry_load()}
                   >
                     {t("common.retry")}
                   </Button>
                 </Show>
                 <Show when={appState.auth_expired || (!appState.courses_loaded && appState.error)}>
-                  <Button size="lg" onClick={() => callApi("logout")}>
+                  <Button size="lg" onClick={() => void api.logout()}>
                     {t("sidebar.logout")}
                   </Button>
                 </Show>

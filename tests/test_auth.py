@@ -1408,17 +1408,24 @@ class TestSyncFrame(unittest.TestCase):
                 assert isinstance(app.active_frame, LoginFrame)
                 assert app.get_state()["view"] == "login"
 
+                mock_window.run_js.reset_mock()
                 mock_window.evaluate_js.reset_mock()
                 app.push_state()
-                mock_window.evaluate_js.assert_called_once()
-                js_call = mock_window.evaluate_js.call_args.args[0]
-                assert js_call.startswith("window.__onPythonState(")
-                assert js_call.endswith(")")
+                mock_window.run_js.assert_called_once()
+                mock_window.evaluate_js.assert_not_called()
+                js_call = mock_window.run_js.call_args.args[0]
+                assert js_call.startswith(
+                    "window.dispatchEvent(new CustomEvent('idat:state',{detail:"
+                )
+                assert js_call.endswith("}));void 0")
                 payload = json.loads(
-                    js_call.removeprefix("window.__onPythonState(").removesuffix(")")
+                    js_call.removeprefix(
+                        "window.dispatchEvent(new CustomEvent('idat:state',{detail:"
+                    ).removesuffix("}));void 0")
                 )
                 assert payload["view"] == "login"
 
+                mock_window.run_js.reset_mock()
                 mock_window.evaluate_js.reset_mock()
                 prog_payload = {
                     "id": "file:1:a.pdf",
@@ -1428,18 +1435,18 @@ class TestSyncFrame(unittest.TestCase):
                     "speed_bps": 1024.0,
                 }
                 app.push_progress(prog_payload)
-                mock_window.evaluate_js.assert_called_once()
-                prog_call = mock_window.evaluate_js.call_args.args[0]
-                assert prog_call.startswith("window.__onFileProgress(")
-                assert prog_call.endswith(")")
-                assert (
-                    json.loads(
-                        prog_call.removeprefix("window.__onFileProgress(").removesuffix(
-                            ")"
-                        )
-                    )
-                    == prog_payload
+                mock_window.run_js.assert_called_once()
+                mock_window.evaluate_js.assert_not_called()
+                prog_call = mock_window.run_js.call_args.args[0]
+                assert prog_call.startswith(
+                    "window.dispatchEvent(new CustomEvent('idat:progress',{detail:"
                 )
+                assert prog_call.endswith("}));void 0")
+                assert json.loads(
+                    prog_call.removeprefix(
+                        "window.dispatchEvent(new CustomEvent('idat:progress',{detail:"
+                    ).removesuffix("}));void 0")
+                ) == {"file:1:a.pdf": prog_payload}
 
                 app.auth.credential_store.save(
                     {
@@ -1580,6 +1587,12 @@ class TestSyncFrame(unittest.TestCase):
                 assert kwargs.get("user_agent") == WEBVIEW_USER_AGENT
                 assert Path(kwargs["icon"]).is_file()
                 assert len(closing_handlers) == 1
+                assert (
+                    fake_webview.create_window.call_args.kwargs["js_api"].get_state()[
+                        "view"
+                    ]
+                    == "login"
+                )
                 # Triggering closing event closes frame without re-entrant destroy().
                 closing_handlers[0]()
                 fake_window.destroy.assert_not_called()
@@ -1600,7 +1613,7 @@ class TestSyncFrame(unittest.TestCase):
             assert create_kwargs["height"] == 720
             assert create_kwargs["min_size"] == (400, 500)
             js_api = create_kwargs["js_api"]
-            assert js_api.get_state()["view"] == "login"
+            assert js_api.get_state() == {}
             assert not hasattr(js_api, "set_folder_path")
             for method_name in (
                 "toggle_term",
@@ -1648,8 +1661,10 @@ class TestSyncFrame(unittest.TestCase):
         html = app_module.load_ui_html()
         assert html.strip()
         assert "fonts.googleapis.com" not in html
-        assert "__onPythonState" in html
-        assert "__onFileProgress" in html
+        assert "idat:state" in html
+        assert "idat:progress" in html
+        assert "__onPythonState" not in html
+        assert "__onFileProgress" not in html
 
     def test_bundled_html_layout_and_responsive_panels(self):
         """Assert full-width bars, zero .selbar/.ctog, and toggleable panels."""

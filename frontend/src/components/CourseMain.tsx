@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, createMemo, type Component } from "solid-js";
-import { appState, callApi } from "../bridge";
+import { api, appState } from "../bridge";
 import {
   collectFiles,
   compactFolder,
@@ -89,12 +89,12 @@ const FileRow: Component<{ file: FileNode; flash: boolean; courseBlocked: boolea
       role={canOpen() ? "button" : undefined}
       tabindex={canOpen() ? 0 : undefined}
       onClick={() => {
-        if (canOpen()) callApi("open_file", props.file.id);
+        if (canOpen()) void api.open_file(props.file.id);
       }}
       onKeyDown={(e) => {
         if (canOpen() && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
-          callApi("open_file", props.file.id);
+          void api.open_file(props.file.id);
         }
       }}
     >
@@ -133,7 +133,7 @@ const FileRow: Component<{ file: FileNode; flash: boolean; courseBlocked: boolea
           disabled={!appState.can_download || props.courseBlocked}
           onClick={(e) => {
             e.stopPropagation();
-            callApi("download_item", props.file.id);
+            void api.download_item(props.file.id);
           }}
         >
           <Icon name="dl" size={13} />
@@ -319,7 +319,7 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                     appState.refreshing_course_ids.includes(course().id) ||
                     appState.bulk_sync_course_ids.includes(course().id)
                   }
-                  onClick={() => callApi("refresh_course", course().id)}
+                  onClick={() => void api.refresh_course(course().id)}
                 >
                   <Show when={appState.refreshing_course_ids.includes(course().id)}>
                     <Spinner class="w-[12px] h-[12px]" />
@@ -329,7 +329,7 @@ export const CourseMain: Component<CourseMainProps> = (props) => {
                 <Button
                   variant="primary"
                   disabled={!appState.can_sync}
-                  onClick={() => callApi("sync_course", course().id)}
+                  onClick={() => void api.sync_course(course().id)}
                 >
                   <Icon name="dl" size={14} />
                   {appState.is_syncing ? t("sync.syncing") : t("course.syncCourse")}

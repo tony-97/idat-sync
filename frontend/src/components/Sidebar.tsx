@@ -1,5 +1,5 @@
 import { For, Show, createMemo, createSignal, type Component } from "solid-js";
-import { appState, callApi } from "../bridge";
+import { api, appState } from "../bridge";
 import {
   OTHER_TERM,
   collectFiles,
@@ -120,7 +120,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           </div>
           <Button
             disabled={appState.has_active_tasks}
-            onClick={() => callApi("browse_folder")}
+            onClick={() => void api.browse_folder()}
           >
             {t("sidebar.changeFolder")}
           </Button>
@@ -144,7 +144,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             title={t("recordings.toggleTitle")}
             disabled={appState.is_syncing}
             onClick={() =>
-              callApi("set_download_recordings", !appState.download_recordings)
+              void api.set_download_recordings(!appState.download_recordings)
             }
           >
             <Icon name="video" size={15} />
@@ -162,7 +162,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
             size="icon"
             title={t("sidebar.logout")}
             disabled={appState.has_active_tasks}
-            onClick={() => callApi("logout")}
+            onClick={() => void api.logout()}
           >
             <Icon name="logout" />
           </Button>
@@ -197,7 +197,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                 type="button"
                 class="text-accent font-semibold text-xs cursor-pointer disabled:opacity-45 disabled:cursor-default"
                 disabled={appState.is_syncing}
-                onClick={() => callApi("select_in_progress")}
+                onClick={() => void api.select_in_progress()}
               >
                 {t("sidebar.activeTerm")}
               </button>
@@ -206,7 +206,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                 type="button"
                 class="text-accent font-semibold text-xs cursor-pointer disabled:opacity-45 disabled:cursor-default"
                 disabled={selectedCount() === 0 || appState.is_syncing}
-                onClick={() => callApi("clear_selection")}
+                onClick={() => void api.clear_selection()}
               >
                 {t("sidebar.clear")}
               </button>
@@ -234,7 +234,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                       state={triState()}
                       title={t("sidebar.selectAllInTerm", { term: termLabel() })}
                       disabled={appState.is_syncing}
-                      onClick={() => callApi("toggle_term", group.term)}
+                      onClick={() => void api.toggle_term(group.term)}
                     />
                     <button
                       type="button"
@@ -265,7 +265,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
                               state={course.checked ? "on" : "off"}
                               title={t("sidebar.selectCourse")}
                               disabled={appState.is_syncing}
-                              onClick={() => callApi("toggle_course", course.id)}
+                              onClick={() => void api.toggle_course(course.id)}
                             />
                             <button
                               type="button"

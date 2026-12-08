@@ -1,5 +1,5 @@
 import { Show, type Component } from "solid-js";
-import { appState, callApi } from "../bridge";
+import { api, appState } from "../bridge";
 import { t, tCount, tMessage } from "../i18n";
 import { Icon, Spinner } from "./Icons";
 import { Button } from "./ui/Button";
@@ -76,7 +76,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                   disabled={!appState.can_sync}
                   onClick={(e) => {
                     e.stopPropagation();
-                    callApi("sync");
+                    void api.sync();
                   }}
                 >
                   <Icon name="dl" size={14} />
@@ -110,7 +110,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                       disabled={!appState.can_sync}
                       onClick={(e) => {
                         e.stopPropagation();
-                        callApi("sync");
+                        void api.sync();
                       }}
                     >
                       {t("common.retry")}
@@ -121,7 +121,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                     variant="primary"
                     onClick={(e) => {
                       e.stopPropagation();
-                      callApi("retry_load");
+                      void api.retry_load();
                     }}
                   >
                     {t("common.retry")}
@@ -133,7 +133,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
                 variant="danger"
                 onClick={(e) => {
                   e.stopPropagation();
-                  callApi("logout");
+                  void api.logout();
                 }}
               >
                 {t("sidebar.logout")}
@@ -170,7 +170,7 @@ export const SyncBar: Component<SyncBarProps> = (props) => {
           variant="danger"
           onClick={(e) => {
             e.stopPropagation();
-            callApi("cancel_sync");
+            void api.cancel_sync();
           }}
         >
           {t("sync.cancel")}

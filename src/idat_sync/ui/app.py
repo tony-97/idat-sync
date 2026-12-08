@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import importlib
 import importlib.resources
-import json
 import mimetypes
 import os
 import subprocess
@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from idat_sync.bootstrap import create_auth_service
 from idat_sync.config import WEBVIEW_USER_AGENT, is_android
 from idat_sync.ui.base import AppFrame
+from idat_sync.ui.bridge import WebViewBridge
 from idat_sync.ui.login_frame import LoginFrame
 from idat_sync.ui.preferences import (
     LocaleSetting,
@@ -32,7 +33,7 @@ from idat_sync.ui.preferences import (
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Coroutine
+    from collections.abc import Callable
 
     from idat_sync.config import SyncConfig
 
@@ -95,35 +96,87 @@ def load_ui_html(theme: ThemeSetting = "") -> str:
     return html
 
 
-class _JsApi:  # pylint: disable=too-many-public-methods
+class _JsApi:
     """JavaScript bridge exposing MainApp and active frame actions to pywebview."""
 
     def __init__(self, app: MainApp) -> None:
         self._app = app
 
-    def _login_frame(self) -> LoginFrame | None:
-        frame = self._app.active_frame
-        return frame if isinstance(frame, LoginFrame) else None
-
-    def _sync_frame(self) -> SyncFrame | None:
-        frame = self._app.active_frame
-        return frame if isinstance(frame, SyncFrame) else None
-
-    def _schedule(self, coro: Coroutine[Any, Any, Any]) -> None:
-        if self._app.loop.is_running():
-            asyncio.run_coroutine_threadsafe(coro, self._app.loop)
-        else:
-            coro.close()
-
     def _call_on_loop(self, func: Callable[..., Any], *args: Any) -> None:  # noqa: ANN401
+        if self._app.is_closing:
+            return
         if self._app.loop.is_running():
-            self._app.loop.call_soon_threadsafe(func, *args)
-        else:
+            with contextlib.suppress(RuntimeError):
+                self._app.loop.call_soon_threadsafe(func, *args)
+        elif not self._app.loop.is_closed():
             func(*args)
+
+    def _call_sync_on_loop[T](
+        self,
+        func: Callable[..., T],
+        *args: Any,  # noqa: ANN401
+        default: T,
+    ) -> T:
+        if self._app.is_closing:
+            return default
+        if not self._app.loop.is_running():
+            return default if self._app.loop.is_closed() else func(*args)
+        future: concurrent.futures.Future[T] = concurrent.futures.Future()
+
+        def _run() -> None:
+            if future.set_running_or_notify_cancel():
+                try:
+                    future.set_result(func(*args))
+                except Exception as exc:
+                    future.set_exception(exc)
+
+        try:
+            self._app.loop.call_soon_threadsafe(_run)
+            return future.result(timeout=5)
+        except (
+            TimeoutError,
+            concurrent.futures.CancelledError,
+            RuntimeError,
+        ):
+            return default
+
+    def _dispatch_frame(
+        self,
+        frame_type: type[AppFrame],
+        method_name: str,
+        *args: Any,  # noqa: ANN401
+    ) -> None:
+        def _run() -> None:
+            frame = self._app.active_frame
+            if isinstance(frame, frame_type):
+                getattr(frame, method_name)(*args)
+
+        self._call_on_loop(_run)
+
+    def _dispatch_frame_async(
+        self,
+        frame_type: type[AppFrame],
+        method_name: str,
+        *args: Any,  # noqa: ANN401
+    ) -> None:
+        def _run() -> None:
+            frame = self._app.active_frame
+            if not isinstance(frame, frame_type):
+                return
+            coro = getattr(frame, method_name)(*args)
+            if self._app.is_closing or not self._app.loop.is_running():
+                coro.close()
+                return
+            try:
+                self._app.loop.create_task(coro)
+            except RuntimeError:
+                coro.close()
+
+        self._call_on_loop(_run)
 
     def get_state(self) -> dict[str, Any]:
         """Return the current serialized UI state snapshot."""
-        return self._app.get_state()
+        return self._call_sync_on_loop(self._app.get_state, default={})
 
     def set_locale(self, locale: str) -> None:
         """Persist and apply a supported UI locale ('en' or 'es')."""
@@ -139,89 +192,90 @@ class _JsApi:  # pylint: disable=too-many-public-methods
 
     def login(self, username: str, password: str) -> None:
         """Start an async login attempt on the active LoginFrame."""
-        if frame := self._login_frame():
-            self._schedule(frame.do_login(username, password))
+        self._dispatch_frame_async(LoginFrame, "do_login", username, password)
 
     def submit_mfa(self, code: str) -> None:
         """Resolve an open MFA prompt with the submitted code."""
-        if frame := self._login_frame():
-            self._call_on_loop(frame.submit_mfa, code)
+        self._dispatch_frame(LoginFrame, "submit_mfa", code)
 
     def cancel_mfa(self) -> None:
         """Cancel an open MFA prompt."""
-        if frame := self._login_frame():
-            self._call_on_loop(frame.cancel_mfa)
+        self._dispatch_frame(LoginFrame, "cancel_mfa")
 
     def browse_folder(self) -> str:
-        """Open a folder picker or apply the Android Downloads fallback."""
-        if frame := self._sync_frame():
-            return frame.browse_folder()
-        return ""
+        """Open a folder picker off-loop and apply the selection on app.loop."""
+
+        def _snapshot() -> tuple[SyncFrame, bool, str] | None:
+            frame = self._app.active_frame
+            if not isinstance(frame, SyncFrame):
+                return None
+            return frame, frame.has_active_tasks, frame.folder_path
+
+        snap = self._call_sync_on_loop(_snapshot, default=None)
+        if snap is None:
+            return ""
+        frame, has_active_tasks, folder_path = snap
+        if has_active_tasks:
+            return folder_path
+        chosen = self._app.pick_folder()
+
+        def _apply() -> str:
+            if self._app.active_frame is not frame:
+                return ""
+            if chosen and not frame.has_active_tasks:
+                frame.set_folder_path(chosen)
+                return chosen
+            return frame.folder_path
+
+        return self._call_sync_on_loop(_apply, default="")
 
     def select_in_progress(self) -> None:
         """Select only in-progress courses on SyncFrame."""
-        if frame := self._sync_frame():
-            frame.select_in_progress()
-
-    def select_all(self) -> None:
-        """Select all loaded courses on SyncFrame."""
-        if frame := self._sync_frame():
-            frame.select_all()
+        self._dispatch_frame(SyncFrame, "select_in_progress")
 
     def clear_selection(self) -> None:
         """Clear all selected courses on SyncFrame."""
-        if frame := self._sync_frame():
-            frame.clear_selection()
+        self._dispatch_frame(SyncFrame, "clear_selection")
 
     def toggle_course(self, course_id: int | str) -> None:
         """Toggle selection for ``course_id`` on SyncFrame."""
-        if frame := self._sync_frame():
-            frame.toggle_course(int(course_id))
+        self._dispatch_frame(SyncFrame, "toggle_course", int(course_id))
 
     def toggle_term(self, term: str) -> None:
         """Tri-state toggle all courses in ``term`` on SyncFrame."""
-        if frame := self._sync_frame():
-            frame.toggle_term(term)
+        self._dispatch_frame(SyncFrame, "toggle_term", term)
 
     def logout(self) -> None:
         """Close SyncFrame resources and return to LoginFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.do_logout())
+        self._dispatch_frame_async(SyncFrame, "do_logout")
 
     def sync(self) -> None:
         """Start course synchronization on SyncFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.do_sync())
+        self._dispatch_frame_async(SyncFrame, "do_sync")
 
     def sync_course(self, course_id: int | str) -> None:
         """Start single-course synchronization on SyncFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.sync_course(int(course_id)))
+        self._dispatch_frame_async(SyncFrame, "sync_course", int(course_id))
 
     def refresh_course(self, course_id: int | str) -> None:
         """Start fetch-only refresh for a single course on SyncFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.refresh_course(int(course_id)))
+        self._dispatch_frame_async(SyncFrame, "refresh_course", int(course_id))
 
     def download_item(self, file_id: str) -> None:
         """Start downloading a single file on SyncFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.download_item(str(file_id)))
+        self._dispatch_frame_async(SyncFrame, "download_item", str(file_id))
 
     def cancel_sync(self) -> None:
         """Cancel the active synchronization task on SyncFrame."""
-        if frame := self._sync_frame():
-            self._call_on_loop(frame.cancel_sync)
+        self._dispatch_frame(SyncFrame, "cancel_sync")
 
     def retry_load(self) -> None:
         """Retry startup course loading on SyncFrame."""
-        if frame := self._sync_frame():
-            self._schedule(frame.retry_load())
+        self._dispatch_frame_async(SyncFrame, "retry_load")
 
     def open_file(self, file_id: str) -> None:
         """Open a downloaded file in the native OS default application."""
-        if frame := self._sync_frame():
-            frame.open_file(file_id)
+        self._dispatch_frame(SyncFrame, "open_file", file_id)
 
 
 class MainApp:
@@ -233,13 +287,23 @@ class MainApp:
         self.config = config
         self._preferences: Preferences = load_preferences(self.config.preferences_file)
         self.auth = create_auth_service(self.config)
-        self.window = window
+        self._bridge = WebViewBridge(self.loop, self.get_state, window=window)
         self._frame: AppFrame | None = None
         self._closing = False
         if self.auth.is_authenticated():
             self.switch_to_sync()
         else:
             self.switch_to_login()
+
+    @property
+    def window(self) -> Any:  # noqa: ANN401
+        """Return the attached WebView window, if any."""
+        return self._bridge.window
+
+    @window.setter
+    def window(self, value: Any) -> None:  # noqa: ANN401
+        """Attach or replace the WebView window on the push bridge."""
+        self._bridge.window = value
 
     @property
     def locale(self) -> LocaleSetting:
@@ -265,6 +329,11 @@ class MainApp:
     def active_frame(self) -> AppFrame | None:
         """Return the currently active component controller."""
         return self._frame
+
+    @property
+    def is_closing(self) -> bool:
+        """Return whether the application is shutting down."""
+        return self._closing
 
     def get_state(self) -> dict[str, Any]:
         """Serialize the active component controller's state for the frontend."""
@@ -326,17 +395,11 @@ class MainApp:
 
     def push_state(self) -> None:
         """Push the current JSON state snapshot to any attached WebView window."""
-        if self.window is None:
-            return
-        payload = json.dumps(self.get_state())
-        self.window.evaluate_js(f"window.__onPythonState({payload})")
+        self._bridge.push_state()
 
     def push_progress(self, payload: dict[str, Any]) -> None:
         """Push a targeted per-file progress update to any attached WebView window."""
-        if self.window is None:
-            return
-        encoded = json.dumps(payload)
-        self.window.evaluate_js(f"window.__onFileProgress({encoded})")
+        self._bridge.push_progress(payload)
 
     def pick_folder(self) -> str:
         """Open a desktop folder dialog or return the Android Downloads fallback."""
@@ -432,6 +495,7 @@ class MainApp:
         self.loop.run_forever()
 
     def _on_window_closing(self) -> None:
+        self._bridge.close()
         if self.loop.is_running():
             future = asyncio.run_coroutine_threadsafe(
                 self.on_close(destroy_window=False), self.loop
@@ -439,14 +503,27 @@ class MainApp:
             with contextlib.suppress(Exception):
                 future.result(timeout=5)
 
+    def _hook_window_events(self) -> None:
+        events = getattr(self.window, "events", None)
+        if events is not None and hasattr(events, "closing"):
+            events.closing += self._on_window_closing
+        loaded_event = getattr(events, "loaded", None)
+        has_loaded = loaded_event is not None and hasattr(loaded_event, "__iadd__")
+        self._bridge.start(defer_until_loaded=has_loaded)
+        if loaded_event is not None and has_loaded:
+            loaded_event += self._bridge.mark_loaded
+            is_set = getattr(loaded_event, "is_set", None)
+            if callable(is_set) and is_set() is True:
+                self._bridge.mark_loaded()
+
     def run(self) -> None:
         """Start the background asyncio thread and run the pywebview GUI loop."""
         webview = importlib.import_module("webview")
         thread = threading.Thread(target=self._run_loop, daemon=True)
         thread.start()
         try:
-            if self.window is None:
-                self.window = webview.create_window(
+            if self._bridge.window is None:
+                self._bridge.window = webview.create_window(
                     "IDAT Sync",
                     html=load_ui_html(theme=self.theme),
                     js_api=_JsApi(self),
@@ -454,15 +531,14 @@ class MainApp:
                     height=720,
                     min_size=(400, 500),
                 )
-            events = getattr(self.window, "events", None)
-            if events is not None and hasattr(events, "closing"):
-                events.closing += self._on_window_closing
+            self._hook_window_events()
             if isinstance(self._frame, SyncFrame) and not self._frame.courses_loaded:
                 asyncio.run_coroutine_threadsafe(
                     self._frame.load_idat_sync(self._frame.credentials), self.loop
                 )
             _start_webview(webview)
         finally:
+            self._bridge.close()
             self._on_window_closing()
             if self.loop.is_running():
                 self.loop.call_soon_threadsafe(self.loop.stop)

@@ -168,7 +168,6 @@ export interface PywebviewApi {
   cancel_mfa(): Promise<void> | void;
   browse_folder(): Promise<string> | string;
   select_in_progress(): Promise<void> | void;
-  select_all(): Promise<void> | void;
   clear_selection(): Promise<void> | void;
   toggle_course(courseId: number): Promise<void> | void;
   toggle_term(term: string): Promise<void> | void;
@@ -183,9 +182,12 @@ export interface PywebviewApi {
 }
 
 declare global {
+  interface WindowEventMap {
+    "idat:state": CustomEvent<Partial<AppState>>;
+    "idat:progress": CustomEvent<Record<string, FileProgressPayload>>;
+  }
+
   interface Window {
     pywebview?: { api?: PywebviewApi };
-    __onPythonState?: (state: Partial<AppState>) => void;
-    __onFileProgress?: (payload: FileProgressPayload) => void;
   }
 }

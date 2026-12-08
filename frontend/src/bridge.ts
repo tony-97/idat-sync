@@ -1,4 +1,4 @@
-import { createStore, reconcile } from "solid-js";
+import { createSignal, createStore, reconcile } from "solid-js";
 import type {
   ActivitySnapshot,
   AppState,
@@ -48,36 +48,24 @@ const [appState, setAppState] = createStore<AppState>(INITIAL_STATE);
 const [progressById, setProgressById] = createStore<
   Record<string, FileProgressPayload>
 >({});
+const [isReady, setIsReady] = createSignal(false);
+
+let initialized = false;
+let hasPushedState = false;
 
 function normalizeState(raw: Partial<AppState> | null | undefined): AppState {
   if (!raw) return INITIAL_STATE;
   return {
-    view: raw.view ?? "",
-    locale: raw.locale ?? "",
-    theme: raw.theme ?? "",
+    ...INITIAL_STATE,
+    ...raw,
     download_recordings: raw.download_recordings ?? true,
-    username: raw.username ?? "",
-    is_login: Boolean(raw.is_login),
-    mfa_open: Boolean(raw.mfa_open),
-    folder_path: raw.folder_path ?? "",
-    status: raw.status ?? "",
-    status_msg: raw.status_msg ?? null,
-    error: raw.error ?? "",
-    error_msg: raw.error_msg ?? null,
-    auth_expired: Boolean(raw.auth_expired),
-    courses_loaded: Boolean(raw.courses_loaded),
-    is_syncing: Boolean(raw.is_syncing),
-    can_sync: Boolean(raw.can_sync),
-    has_active_tasks: Boolean(raw.has_active_tasks),
-    scanning_local: Boolean(raw.scanning_local),
     refreshing_course_ids: Array.isArray(raw.refreshing_course_ids)
       ? raw.refreshing_course_ids
       : [],
     bulk_sync_course_ids: Array.isArray(raw.bulk_sync_course_ids)
       ? raw.bulk_sync_course_ids
       : [],
-    can_download: Boolean(raw.can_download),
-    courses: raw.courses ?? [],
+    courses: Array.isArray(raw.courses) ? raw.courses : [],
     activity: raw.activity ?? EMPTY_ACTIVITY,
   };
 }
@@ -87,46 +75,77 @@ function applyPythonState(raw: Partial<AppState>): void {
   setAppState(reconcile(next));
   if (!next.has_active_tasks) {
     setProgressById(reconcile({}));
+    return;
   }
-}
-
-function applyFileProgress(payload: FileProgressPayload): void {
-  if (!payload || !payload.id) return;
+  const activeIds = new Set(next.activity.downloading.map((item) => item.id));
   setProgressById((s) => {
-    s[payload.id] = payload;
+    for (const key of Object.keys(s)) {
+      if (!activeIds.has(key)) {
+        delete s[key];
+      }
+    }
   });
 }
 
+function applyFileProgressBatch(
+  batch: Record<string, FileProgressPayload> | null | undefined,
+): void {
+  if (!batch) return;
+  setProgressById((s) => {
+    for (const [id, payload] of Object.entries(batch)) {
+      if (id && payload && payload.id) {
+        s[id] = payload;
+      }
+    }
+  });
+}
+
+export const api: PywebviewApi = new Proxy({} as PywebviewApi, {
+  get(_target, prop) {
+    if (typeof prop !== "string") return undefined;
+    return (...args: unknown[]) => {
+      const fn = window.pywebview?.api?.[prop as keyof PywebviewApi] as
+        | ((...a: unknown[]) => unknown)
+        | undefined;
+      if (typeof fn !== "function") {
+        console.warn(`[bridge] pywebview.api.${prop} called before ready`);
+        return Promise.resolve(undefined);
+      }
+      return Promise.resolve()
+        .then(() => fn(...args))
+        .catch((err) => {
+          console.error(`[bridge] pywebview.api.${prop} failed:`, err);
+          return undefined;
+        });
+    };
+  },
+});
+
 async function hydrateFromPython(): Promise<void> {
-  const api = window.pywebview?.api;
-  if (!api) return;
-  try {
-    const raw = await api.get_state();
-    applyPythonState(raw);
-  } catch {
-    // Ignore transient hydration errors before webview bridge settles
-  }
+  const raw = await api.get_state();
+  if (!raw || hasPushedState) return;
+  applyPythonState(raw);
 }
 
 export function initBridge(): void {
-  window.__onPythonState = applyPythonState;
-  window.__onFileProgress = applyFileProgress;
-  window.addEventListener("pywebviewready", () => {
-    void hydrateFromPython();
+  if (initialized) return;
+  initialized = true;
+  window.addEventListener("idat:state", (e) => {
+    hasPushedState = true;
+    applyPythonState(e.detail);
   });
-  void hydrateFromPython();
-}
-
-export function callApi<K extends keyof PywebviewApi>(
-  method: K,
-  ...args: Parameters<PywebviewApi[K]>
-): void {
-  const api = window.pywebview?.api;
-  if (!api) return;
-  const fn = api[method] as (...a: unknown[]) => unknown;
-  if (typeof fn === "function") {
-    void fn(...args);
+  window.addEventListener("idat:progress", (e) => {
+    applyFileProgressBatch(e.detail);
+  });
+  const onReady = () => {
+    setIsReady(true);
+    void hydrateFromPython();
+  };
+  if (window.pywebview?.api) {
+    onReady();
+  } else {
+    window.addEventListener("pywebviewready", onReady, { once: true });
   }
 }
 
-export { appState, progressById };
+export { appState, isReady, progressById };

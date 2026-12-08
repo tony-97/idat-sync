@@ -1,6 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { For, Show, type Component } from "solid-js";
-import { appState, callApi, progressById } from "../bridge";
+import { api, appState, progressById } from "../bridge";
 import {
   courseColor,
   extColor,
@@ -81,7 +81,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
               <Show when={appState.is_syncing}>
                 <Button
                   variant="danger"
-                  onClick={() => callApi("cancel_sync")}
+                  onClick={() => void api.cancel_sync()}
                 >
                   {t("sync.cancel")}
                 </Button>
@@ -224,7 +224,7 @@ export const ActivityPanel: Component<ActivityPanelProps> = (props) => {
                   <button
                     type="button"
                     class="w-full rounded-md py-1 px-1.5 -mx-1.5 flex items-center gap-2 text-[12.5px] hover:bg-surface-alt cursor-pointer text-left"
-                    onClick={() => callApi("open_file", item.id)}
+                    onClick={() => void api.open_file(item.id)}
                   >
                     <span
                       class="w-2.5 h-2.5 rounded-full flex-none inline-block"

@@ -1,5 +1,5 @@
 import { createEffect } from "solid-js";
-import { appState, callApi } from "./bridge";
+import { api, appState } from "./bridge";
 
 export function useThemeSync(): void {
   createEffect(
@@ -19,5 +19,5 @@ export function toggleTheme(): void {
     : window.matchMedia("(prefers-color-scheme: dark)").matches;
   const next = isDark ? "light" : "dark";
   root.dataset.theme = next;
-  callApi("set_theme", next);
+  void api.set_theme(next);
 }

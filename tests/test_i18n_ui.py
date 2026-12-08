@@ -293,7 +293,8 @@ class TestLocalePreferences(unittest.TestCase):
                 "locale": "es",
                 "download_recordings": True,
             }
-            window.evaluate_js.assert_called_once()
+            window.run_js.assert_called_once()
+            window.evaluate_js.assert_not_called()
 
             reloaded = self._make_app(cfg)
             assert reloaded.locale == "es"
@@ -335,6 +336,7 @@ class TestLocalePreferences(unittest.TestCase):
 
             assert not app.locale
             write_mock.assert_not_called()
+            window.run_js.assert_not_called()
             window.evaluate_js.assert_not_called()
 
     def test_persist_and_reload_theme_and_sync_folder(self):
@@ -361,7 +363,8 @@ class TestLocalePreferences(unittest.TestCase):
                 "download_recordings": False,
             }
             # set_locale + set_theme + set_download_recordings
-            assert window.evaluate_js.call_count == 3
+            assert window.run_js.call_count == 3
+            window.evaluate_js.assert_not_called()
 
             reloaded = self._make_app(cfg)
             assert reloaded.locale == "es"
@@ -391,6 +394,7 @@ class TestLocalePreferences(unittest.TestCase):
             assert not app.sync_folder
             assert app.download_recordings is True
             write_mock.assert_not_called()
+            window.run_js.assert_not_called()
             window.evaluate_js.assert_not_called()
 
     def test_write_oserror_logs_warning_and_updates_in_memory(self):
@@ -413,7 +417,8 @@ class TestLocalePreferences(unittest.TestCase):
             assert app.get_state()["download_recordings"] is False
             assert app.active_frame is not None
             assert not app.active_frame.error
-            assert window.evaluate_js.call_count == 3
+            assert window.run_js.call_count == 3
+            window.evaluate_js.assert_not_called()
 
     def test_sync_folder_restored_across_restart_and_logout(self):
         """SyncFrame restores sync_folder across restart and do_logout()."""

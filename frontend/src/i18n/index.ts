@@ -1,5 +1,5 @@
 import { createEffect, createSignal } from "solid-js";
-import { appState, callApi } from "../bridge";
+import { api, appState } from "../bridge";
 import { fileExt } from "../format";
 import type { Locale, RowStatus, UiMessage } from "../types";
 import {
@@ -49,7 +49,7 @@ export function useLocaleSync(): void {
 export function toggleLocale(): void {
   const next: Locale = locale() === "es" ? "en" : "es";
   setLocaleSignal(next);
-  callApi("set_locale", next);
+  void api.set_locale(next);
 }
 
 function interpolate(
