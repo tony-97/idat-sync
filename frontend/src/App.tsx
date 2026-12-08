@@ -6,7 +6,7 @@ import {
   onCleanup,
   type Component,
 } from "solid-js";
-import { appState } from "./bridge";
+import { appState, isReady } from "./bridge";
 import { ActivityPanel } from "./components/ActivityPanel";
 import { AuthOnboarding } from "./components/AuthOnboarding";
 import { CourseMain, type FileFilter } from "./components/CourseMain";
@@ -105,7 +105,10 @@ export const App: Component = () => {
     appState.view === "sync" && Boolean(appState.folder_path);
 
   return (
-    <div class="h-full flex flex-col bg-surface overflow-hidden pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]">
+    <div
+      data-bridge-ready={isReady() ? "true" : "false"}
+      class="h-full flex flex-col bg-surface overflow-hidden pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]"
+    >
       <Show when={showWorkspace()} fallback={<AuthOnboarding />}>
         <div class="flex-1 min-h-0 flex flex-col desk:grid desk:grid-cols-[auto_minmax(0,1fr)_auto] desk:grid-rows-[auto_minmax(0,1fr)_auto]">
           <Sidebar

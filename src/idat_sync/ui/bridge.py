@@ -13,6 +13,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 LOGGER = logging.getLogger(__name__)
+_EVENT_STATE = "idat:state"
+_EVENT_PROGRESS = "idat:progress"
 
 
 def _format_event_script(event_name: str, payload_json: str) -> str:
@@ -85,17 +87,26 @@ class WebViewBridge:
         if worker is not None and worker is not threading.current_thread():
             worker.join(timeout=5)
 
+    def _dispatch_sync(
+        self,
+        window: Any,  # noqa: ANN401
+        event_name: str,
+        payload_factory: Callable[[], dict[str, Any]],
+    ) -> None:
+        with self._cond:
+            if self._state.closed:
+                return
+        self._run_js_safe(
+            window, _format_event_script(event_name, json.dumps(payload_factory()))
+        )
+
     def push_state(self) -> None:
         """Dispatch or coalesce a state snapshot on the ``idat:state`` CustomEvent."""
         window = self.window
         if window is None:
             return
         if not self._loop.is_running():
-            with self._cond:
-                if self._state.closed:
-                    return
-            payload_json = json.dumps(self._state_provider())
-            self._run_js_safe(window, _format_event_script("idat:state", payload_json))
+            self._dispatch_sync(window, _EVENT_STATE, self._state_provider)
             return
         with self._cond:
             if self._state.closed or self._state.state_dirty:
@@ -127,13 +138,7 @@ class WebViewBridge:
         if window is None or not isinstance(file_id, str) or not file_id:
             return
         if not self._loop.is_running():
-            with self._cond:
-                if self._state.closed:
-                    return
-            payload_json = json.dumps({file_id: payload})
-            self._run_js_safe(
-                window, _format_event_script("idat:progress", payload_json)
-            )
+            self._dispatch_sync(window, _EVENT_PROGRESS, lambda: {file_id: payload})
             return
         with self._cond:
             if self._state.closed:
@@ -166,11 +171,12 @@ class WebViewBridge:
                 continue
             if progress:
                 self._run_js_safe(
-                    window, _format_event_script("idat:progress", json.dumps(progress))
+                    window,
+                    _format_event_script(_EVENT_PROGRESS, json.dumps(progress)),
                 )
             if state_json is not None:
                 self._run_js_safe(
-                    window, _format_event_script("idat:state", state_json)
+                    window, _format_event_script(_EVENT_STATE, state_json)
                 )
 
     def _run_js_safe(self, window: Any, script: str) -> None:  # noqa: ANN401

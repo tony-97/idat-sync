@@ -141,7 +141,7 @@ export function initBridge(): void {
     setIsReady(true);
     void hydrateFromPython();
   };
-  if (window.pywebview?.api) {
+  if (typeof window.pywebview?.api?.get_state === "function") {
     onReady();
   } else {
     window.addEventListener("pywebviewready", onReady, { once: true });

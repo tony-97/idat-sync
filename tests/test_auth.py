@@ -1408,20 +1408,22 @@ class TestSyncFrame(unittest.TestCase):
                 assert isinstance(app.active_frame, LoginFrame)
                 assert app.get_state()["view"] == "login"
 
+                def _parse_event(script: str, event_name: str) -> dict[str, object]:
+                    prefix = (
+                        f"window.dispatchEvent(new CustomEvent('{event_name}',{{detail:"
+                    )
+                    suffix = "}));void 0"
+                    assert script.startswith(prefix)
+                    assert script.endswith(suffix)
+                    return json.loads(script.removeprefix(prefix).removesuffix(suffix))
+
                 mock_window.run_js.reset_mock()
                 mock_window.evaluate_js.reset_mock()
                 app.push_state()
                 mock_window.run_js.assert_called_once()
                 mock_window.evaluate_js.assert_not_called()
-                js_call = mock_window.run_js.call_args.args[0]
-                assert js_call.startswith(
-                    "window.dispatchEvent(new CustomEvent('idat:state',{detail:"
-                )
-                assert js_call.endswith("}));void 0")
-                payload = json.loads(
-                    js_call.removeprefix(
-                        "window.dispatchEvent(new CustomEvent('idat:state',{detail:"
-                    ).removesuffix("}));void 0")
+                payload = _parse_event(
+                    mock_window.run_js.call_args.args[0], "idat:state"
                 )
                 assert payload["view"] == "login"
 
@@ -1437,15 +1439,8 @@ class TestSyncFrame(unittest.TestCase):
                 app.push_progress(prog_payload)
                 mock_window.run_js.assert_called_once()
                 mock_window.evaluate_js.assert_not_called()
-                prog_call = mock_window.run_js.call_args.args[0]
-                assert prog_call.startswith(
-                    "window.dispatchEvent(new CustomEvent('idat:progress',{detail:"
-                )
-                assert prog_call.endswith("}));void 0")
-                assert json.loads(
-                    prog_call.removeprefix(
-                        "window.dispatchEvent(new CustomEvent('idat:progress',{detail:"
-                    ).removesuffix("}));void 0")
+                assert _parse_event(
+                    mock_window.run_js.call_args.args[0], "idat:progress"
                 ) == {"file:1:a.pdf": prog_payload}
 
                 app.auth.credential_store.save(

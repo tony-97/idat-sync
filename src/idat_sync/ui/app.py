@@ -33,7 +33,7 @@ from idat_sync.ui.preferences import (
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Coroutine
 
     from idat_sync.config import SyncConfig
 
@@ -99,8 +99,9 @@ def load_ui_html(theme: ThemeSetting = "") -> str:
 class _JsApi:
     """JavaScript bridge exposing MainApp and active frame actions to pywebview."""
 
-    def __init__(self, app: MainApp) -> None:
+    def __init__(self, app: MainApp, *, sync_timeout: float = 5.0) -> None:
         self._app = app
+        self._sync_timeout = sync_timeout
 
     def _call_on_loop(self, func: Callable[..., Any], *args: Any) -> None:  # noqa: ANN401
         if self._app.is_closing:
@@ -125,6 +126,9 @@ class _JsApi:
 
         def _run() -> None:
             if future.set_running_or_notify_cancel():
+                if self._app.is_closing:
+                    future.set_result(default)
+                    return
                 try:
                     future.set_result(func(*args))
                 except Exception as exc:
@@ -132,41 +136,41 @@ class _JsApi:
 
         try:
             self._app.loop.call_soon_threadsafe(_run)
-            return future.result(timeout=5)
+            return future.result(timeout=self._sync_timeout)
         except (
             TimeoutError,
             concurrent.futures.CancelledError,
             RuntimeError,
         ):
+            future.cancel()
             return default
 
-    def _dispatch_frame(
+    def _dispatch_frame[F: AppFrame](
         self,
-        frame_type: type[AppFrame],
-        method_name: str,
-        *args: Any,  # noqa: ANN401
+        frame_type: type[F],
+        action: Callable[[F], Any],
     ) -> None:
         def _run() -> None:
+            if self._app.is_closing:
+                return
             frame = self._app.active_frame
             if isinstance(frame, frame_type):
-                getattr(frame, method_name)(*args)
+                action(frame)
 
         self._call_on_loop(_run)
 
-    def _dispatch_frame_async(
+    def _dispatch_frame_async[F: AppFrame](
         self,
-        frame_type: type[AppFrame],
-        method_name: str,
-        *args: Any,  # noqa: ANN401
+        frame_type: type[F],
+        action: Callable[[F], Coroutine[Any, Any, Any]],
     ) -> None:
         def _run() -> None:
+            if self._app.is_closing or not self._app.loop.is_running():
+                return
             frame = self._app.active_frame
             if not isinstance(frame, frame_type):
                 return
-            coro = getattr(frame, method_name)(*args)
-            if self._app.is_closing or not self._app.loop.is_running():
-                coro.close()
-                return
+            coro = action(frame)
             try:
                 self._app.loop.create_task(coro)
             except RuntimeError:
@@ -192,15 +196,17 @@ class _JsApi:
 
     def login(self, username: str, password: str) -> None:
         """Start an async login attempt on the active LoginFrame."""
-        self._dispatch_frame_async(LoginFrame, "do_login", username, password)
+        self._dispatch_frame_async(
+            LoginFrame, lambda frame: frame.do_login(username, password)
+        )
 
     def submit_mfa(self, code: str) -> None:
         """Resolve an open MFA prompt with the submitted code."""
-        self._dispatch_frame(LoginFrame, "submit_mfa", code)
+        self._dispatch_frame(LoginFrame, lambda frame: frame.submit_mfa(code))
 
     def cancel_mfa(self) -> None:
         """Cancel an open MFA prompt."""
-        self._dispatch_frame(LoginFrame, "cancel_mfa")
+        self._dispatch_frame(LoginFrame, lambda frame: frame.cancel_mfa())
 
     def browse_folder(self) -> str:
         """Open a folder picker off-loop and apply the selection on app.loop."""
@@ -220,7 +226,7 @@ class _JsApi:
         chosen = self._app.pick_folder()
 
         def _apply() -> str:
-            if self._app.active_frame is not frame:
+            if self._app.is_closing or self._app.active_frame is not frame:
                 return ""
             if chosen and not frame.has_active_tasks:
                 frame.set_folder_path(chosen)
@@ -231,51 +237,55 @@ class _JsApi:
 
     def select_in_progress(self) -> None:
         """Select only in-progress courses on SyncFrame."""
-        self._dispatch_frame(SyncFrame, "select_in_progress")
+        self._dispatch_frame(SyncFrame, lambda frame: frame.select_in_progress())
 
     def clear_selection(self) -> None:
         """Clear all selected courses on SyncFrame."""
-        self._dispatch_frame(SyncFrame, "clear_selection")
+        self._dispatch_frame(SyncFrame, lambda frame: frame.clear_selection())
 
     def toggle_course(self, course_id: int | str) -> None:
         """Toggle selection for ``course_id`` on SyncFrame."""
-        self._dispatch_frame(SyncFrame, "toggle_course", int(course_id))
+        cid = int(course_id)
+        self._dispatch_frame(SyncFrame, lambda frame: frame.toggle_course(cid))
 
     def toggle_term(self, term: str) -> None:
         """Tri-state toggle all courses in ``term`` on SyncFrame."""
-        self._dispatch_frame(SyncFrame, "toggle_term", term)
+        self._dispatch_frame(SyncFrame, lambda frame: frame.toggle_term(term))
 
     def logout(self) -> None:
         """Close SyncFrame resources and return to LoginFrame."""
-        self._dispatch_frame_async(SyncFrame, "do_logout")
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.do_logout())
 
     def sync(self) -> None:
         """Start course synchronization on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, "do_sync")
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.do_sync())
 
     def sync_course(self, course_id: int | str) -> None:
         """Start single-course synchronization on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, "sync_course", int(course_id))
+        cid = int(course_id)
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.sync_course(cid))
 
     def refresh_course(self, course_id: int | str) -> None:
         """Start fetch-only refresh for a single course on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, "refresh_course", int(course_id))
+        cid = int(course_id)
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.refresh_course(cid))
 
     def download_item(self, file_id: str) -> None:
         """Start downloading a single file on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, "download_item", str(file_id))
+        fid = str(file_id)
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.download_item(fid))
 
     def cancel_sync(self) -> None:
         """Cancel the active synchronization task on SyncFrame."""
-        self._dispatch_frame(SyncFrame, "cancel_sync")
+        self._dispatch_frame(SyncFrame, lambda frame: frame.cancel_sync())
 
     def retry_load(self) -> None:
         """Retry startup course loading on SyncFrame."""
-        self._dispatch_frame_async(SyncFrame, "retry_load")
+        self._dispatch_frame_async(SyncFrame, lambda frame: frame.retry_load())
 
     def open_file(self, file_id: str) -> None:
         """Open a downloaded file in the native OS default application."""
-        self._dispatch_frame(SyncFrame, "open_file", file_id)
+        self._dispatch_frame(SyncFrame, lambda frame: frame.open_file(file_id))
 
 
 class MainApp:

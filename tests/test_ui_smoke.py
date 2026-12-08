@@ -140,6 +140,8 @@ def _find_chromium() -> str | None:
 
 
 _CHROMIUM_BIN = _find_chromium()
+_NODE_BIN = shutil.which("node")
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 def _base_state(**overrides: Any) -> dict[str, Any]:
@@ -564,6 +566,97 @@ class TestCompiledUiSmoke(unittest.TestCase):
         assert data == {
             "warnedPreReady": True,
             "loggedRejectError": True,
+        }
+
+    def test_empty_pywebview_api_waits_for_pywebviewready_and_flips_is_ready(
+        self,
+    ) -> None:
+        """Empty pywebview.api {} waits for pywebviewready before hydrating."""
+        pre_mount = """
+        window.pywebview = { api: {} };
+        """
+        scenario = """
+        const root = document.querySelector("[data-bridge-ready]");
+        data.readyBefore = root ? root.dataset.bridgeReady : null;
+        data.warnsBefore = warns.length;
+
+        let getStateCalls = 0;
+        window.pywebview.api.get_state = () => {
+          getStateCalls += 1;
+          return initialState;
+        };
+        window.dispatchEvent(new Event("pywebviewready"));
+        window.dispatchEvent(new Event("pywebviewready"));
+        await tick();
+        data.readyAfter = root ? root.dataset.bridgeReady : null;
+        data.hydratedSignIn = document.body.innerText.includes("Sign in to IDAT Sync");
+        data.getStateCalls = getStateCalls;
+        """
+        data, _calls = _run_ui_scenario(_base_state(), scenario, pre_mount_js=pre_mount)
+        assert data == {
+            "readyBefore": "false",
+            "warnsBefore": 0,
+            "readyAfter": "true",
+            "hydratedSignIn": True,
+            "getStateCalls": 1,
+        }
+
+
+@unittest.skipUnless(
+    _NODE_BIN is not None and (_FRONTEND_DIR / "node_modules" / "solid-js").is_dir(),
+    "Requires Node.js and installed frontend/node_modules",
+)
+class TestBridgeModuleRuntime(unittest.TestCase):
+    """Direct Node runtime checks for bridge.ts initBridge idempotency and isReady."""
+
+    def test_init_bridge_idempotent_and_is_ready_tracks_pywebviewready(self) -> None:
+        """Calling initBridge() twice registers listeners once and flips isReady."""
+        assert _NODE_BIN is not None
+        script = """
+        const target = new EventTarget();
+        const registered = [];
+        const origAdd = target.addEventListener.bind(target);
+        target.addEventListener = (type, fn, opts) => {
+          registered.push(type);
+          return origAdd(type, fn, opts);
+        };
+        target.pywebview = { api: {} };
+        globalThis.window = target;
+        const { initBridge, isReady, appState } = await import("./src/bridge.ts");
+        initBridge();
+        initBridge();
+        const readyBefore = isReady();
+        let getStateCalls = 0;
+        target.pywebview.api.get_state = () => {
+          getStateCalls += 1;
+          return { view: "login", locale: "en", theme: "dark" };
+        };
+        target.dispatchEvent(new Event("pywebviewready"));
+        await new Promise((r) => setTimeout(r, 0));
+        console.log(JSON.stringify({
+          registered,
+          readyBefore,
+          readyAfter: isReady(),
+          getStateCalls,
+          view: appState.view,
+        }));
+        """
+        proc = subprocess.run(  # noqa: S603
+            [_NODE_BIN, "--input-type=module", "-e", script],
+            cwd=_FRONTEND_DIR,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+            timeout=15,
+        )
+        result = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert result == {
+            "registered": ["idat:state", "idat:progress", "pywebviewready"],
+            "readyBefore": False,
+            "readyAfter": True,
+            "getStateCalls": 1,
+            "view": "login",
         }
 
 

@@ -8,6 +8,7 @@ import logging
 import sys
 import tempfile
 import threading
+import types
 import unittest
 import warnings
 from pathlib import Path
@@ -18,6 +19,8 @@ from idat_sync.config import SyncConfig
 from idat_sync.ui import app as app_module
 from idat_sync.ui.bridge import WebViewBridge
 from idat_sync.ui.sync_frame import SyncFrame
+
+_FAKE_WEBVIEW = types.SimpleNamespace(FileDialog=types.SimpleNamespace(FOLDER=20))
 
 
 def _parse_custom_event_script(script: str) -> tuple[str, Any]:
@@ -241,9 +244,7 @@ class TestWebViewBridgeLiveCoalescing(unittest.TestCase):
 
         self.bridge.push_state()
         self.bridge.push_progress({"id": "f1", "percent": 40})
-        sync_turn = threading.Event()
-        self.loop.call_soon_threadsafe(sync_turn.set)
-        assert sync_turn.wait(timeout=2)
+        self._drain_loop_turn()
         assert not delivered
 
         self.bridge.mark_loaded()
@@ -318,9 +319,7 @@ class TestWebViewBridgeLiveCoalescing(unittest.TestCase):
         self.bridge.close()
         self.bridge.push_state()
         self.bridge.push_progress({"id": "f1", "percent": 100})
-        sync_turn = threading.Event()
-        self.loop.call_soon_threadsafe(sync_turn.set)
-        assert sync_turn.wait(timeout=2)
+        self._drain_loop_turn()
 
         window.run_js.assert_not_called()
         self.bridge = None
@@ -500,18 +499,26 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
         """get_state returns {} on close/timeout; async commands emit zero warnings."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            js_api = app_module._JsApi(app, sync_timeout=0.05)  # noqa: SLF001  # pylint: disable=protected-access
             thread, _ = self._start_loop_thread(app)
             try:
                 # Non-closing live call succeeds.
                 assert js_api.get_state()["view"] == "sync"
 
-                # Simulate timeout on future.result by blocking loop and patching.
-                with patch(
-                    "concurrent.futures.Future.result",
-                    side_effect=TimeoutError("timed out"),
-                ):
+                # Block app.loop to exercise a real Future.result(timeout=...) expiry.
+                entered = threading.Event()
+                release = threading.Event()
+
+                def _stall_loop() -> None:
+                    entered.set()
+                    release.wait(timeout=2)
+
+                app.loop.call_soon_threadsafe(_stall_loop)
+                assert entered.wait(timeout=2)
+                try:
                     assert js_api.get_state() == {}
+                finally:
+                    release.set()
             finally:
                 self._stop_loop_thread(app, thread)
 
@@ -540,8 +547,8 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             finally:
                 app.loop.close()
 
-    def test_browse_folder_runs_pick_folder_off_loop_and_applies_on_loop(self) -> None:  # pylint: disable=too-many-locals
-        """pick_folder runs off app.loop while set_folder_path runs on app.loop."""
+    def test_browse_folder_runs_pick_folder_off_loop_and_applies_on_loop(self) -> None:
+        """Folder dialog runs off app.loop while applying the chosen folder on loop."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
@@ -550,47 +557,40 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             thread, loop_tid = self._start_loop_thread(app)
             try:
                 pick_threads: list[int] = []
-                apply_threads: list[int] = []
                 loop_responsive = threading.Event()
-                orig_set = frame.set_folder_path
 
-                def _fake_pick() -> str:
+                def _fake_dialog(*_args: Any, **_kwargs: Any) -> tuple[str]:
                     pick_threads.append(threading.get_ident())
-                    # Prove app.loop is NOT blocked while pick_folder() is running.
+                    # Prove app.loop is NOT blocked while the native dialog runs.
                     app.loop.call_soon_threadsafe(loop_responsive.set)
                     assert loop_responsive.wait(timeout=2)
-                    return tmpdir
+                    return (tmpdir,)
 
-                def _spy_set(path: str) -> None:
-                    apply_threads.append(threading.get_ident())
-                    orig_set(path)
-
-                with (
-                    patch.object(app, "pick_folder", side_effect=_fake_pick),
-                    patch.object(frame, "set_folder_path", side_effect=_spy_set),
-                ):
+                app.window.create_file_dialog.side_effect = _fake_dialog
+                with patch.dict(sys.modules, {"webview": _FAKE_WEBVIEW}):
                     result = js_api.browse_folder()
 
                 assert result == tmpdir
                 assert pick_threads == [threading.get_ident()]
                 assert pick_threads[0] != loop_tid
-                assert apply_threads == [loop_tid]
                 assert frame.folder_path == tmpdir
+                assert app.sync_folder == tmpdir
                 assert callable(frame.browse_folder)
             finally:
                 self._stop_loop_thread(app, thread)
 
-    def test_browse_folder_skips_apply_if_frame_switches_or_tasks_start(self) -> None:
-        """Do not apply chosen folder if view switched or sync started mid-dialog."""
+    def test_browse_folder_skips_apply_if_frame_switches(self) -> None:
+        """Do not apply chosen folder if active_frame switched mid-dialog."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
             frame = app.active_frame
+            orig_folder = frame.folder_path
             js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
             thread, _ = self._start_loop_thread(app)
             try:
-                # Case 1: active_frame switches to LoginFrame during pick_folder().
-                def _pick_then_switch() -> str:
+
+                def _pick_then_switch(*_args: Any, **_kwargs: Any) -> tuple[str]:
                     switched = threading.Event()
 
                     def _switch() -> None:
@@ -599,63 +599,119 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
 
                     app.loop.call_soon_threadsafe(_switch)
                     assert switched.wait(timeout=2)
-                    return tmpdir
+                    return (tmpdir,)
 
-                with (
-                    patch.object(app, "pick_folder", side_effect=_pick_then_switch),
-                    patch.object(frame, "set_folder_path") as mock_set,
-                ):
+                app.window.create_file_dialog.side_effect = _pick_then_switch
+                with patch.dict(sys.modules, {"webview": _FAKE_WEBVIEW}):
                     assert not js_api.browse_folder()
-                mock_set.assert_not_called()
+                assert frame.folder_path == orig_folder
+                assert app.sync_folder == orig_folder
             finally:
                 self._stop_loop_thread(app, thread)
 
-        # Case 2: has_active_tasks becomes True during pick_folder().
+    def test_browse_folder_skips_apply_if_tasks_start(self) -> None:
+        """Do not apply chosen folder if sync tasks started mid-dialog."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
             assert isinstance(app.active_frame, SyncFrame)
-            frame2 = app.active_frame
+            frame = app.active_frame
+            orig_folder = frame.folder_path
             js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
             thread, _ = self._start_loop_thread(app)
             try:
-                active_flag = {"active": False}
 
-                def _pick_then_start_sync() -> str:
-                    active_flag["active"] = True
-                    return tmpdir
+                def _pick_then_start_sync(*_args: Any, **_kwargs: Any) -> tuple[str]:
+                    started = threading.Event()
 
-                with (
-                    patch.object(
-                        SyncFrame,
-                        "has_active_tasks",
-                        new_callable=lambda: property(
-                            lambda _self: active_flag["active"]
-                        ),
-                    ),
-                    patch.object(app, "pick_folder", side_effect=_pick_then_start_sync),
-                    patch.object(frame2, "set_folder_path") as mock_set2,
-                ):
-                    assert js_api.browse_folder() == frame2.folder_path
-                mock_set2.assert_not_called()
+                    def _mark_syncing() -> None:
+                        frame.is_syncing = True
+                        started.set()
+
+                    app.loop.call_soon_threadsafe(_mark_syncing)
+                    assert started.wait(timeout=2)
+                    return (tmpdir,)
+
+                app.window.create_file_dialog.side_effect = _pick_then_start_sync
+                with patch.dict(sys.modules, {"webview": _FAKE_WEBVIEW}):
+                    assert js_api.browse_folder() == orig_folder
+                assert frame.folder_path == orig_folder
+                assert app.sync_folder == orig_folder
             finally:
                 self._stop_loop_thread(app, thread)
 
-    def test_browse_folder_returns_empty_on_closing_or_timeout(self) -> None:
-        """browse_folder returns '' without raising when closing or timed out."""
+    def test_browse_folder_timeout_returns_empty_without_late_apply(self) -> None:
+        """Timed-out browse_folder returns '' and cancels late _apply execution."""
         with tempfile.TemporaryDirectory() as tmpdir:
             app = self._make_sync_app(tmpdir)
-            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            assert isinstance(app.active_frame, SyncFrame)
+            frame = app.active_frame
+            orig_folder = frame.folder_path
+            js_api = app_module._JsApi(app, sync_timeout=0.05)  # noqa: SLF001  # pylint: disable=protected-access
             thread, _ = self._start_loop_thread(app)
             try:
-                with patch(
-                    "concurrent.futures.Future.result",
-                    side_effect=TimeoutError("timed out"),
-                ):
-                    assert not js_api.browse_folder()
+                stalled = threading.Event()
+                release = threading.Event()
+
+                def _stall_loop() -> None:
+                    stalled.set()
+                    release.wait(timeout=2)
+
+                def _pick_then_stall(*_args: Any, **_kwargs: Any) -> tuple[str]:
+                    app.loop.call_soon_threadsafe(_stall_loop)
+                    assert stalled.wait(timeout=2)
+                    return (tmpdir,)
+
+                app.window.create_file_dialog.side_effect = _pick_then_stall
+                with patch.dict(sys.modules, {"webview": _FAKE_WEBVIEW}):
+                    try:
+                        assert not js_api.browse_folder()
+                    finally:
+                        release.set()
+
+                flushed = threading.Event()
+                app.loop.call_soon_threadsafe(flushed.set)
+                assert flushed.wait(timeout=2)
+                assert frame.folder_path == orig_folder
+                assert app.sync_folder == orig_folder
             finally:
                 self._stop_loop_thread(app, thread)
 
             assert not js_api.browse_folder()
+
+    def test_browse_folder_closing_mid_dialog_returns_empty(self) -> None:
+        """browse_folder returns '' without applying when on_close runs mid-hop."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            app = self._make_sync_app(tmpdir)
+            assert isinstance(app.active_frame, SyncFrame)
+            frame = app.active_frame
+            orig_folder = frame.folder_path
+            js_api = app_module._JsApi(app)  # noqa: SLF001  # pylint: disable=protected-access
+            thread, _ = self._start_loop_thread(app)
+            try:
+                stalled_for_close = threading.Event()
+                release_close = threading.Event()
+
+                async def _close_after_apply_queued() -> None:
+                    stalled_for_close.set()
+                    release_close.wait(timeout=2)
+                    await app.on_close(destroy_window=False)
+
+                def _pick_then_close(*_args: Any, **_kwargs: Any) -> tuple[str]:
+                    asyncio.run_coroutine_threadsafe(
+                        _close_after_apply_queued(), app.loop
+                    )
+                    assert stalled_for_close.wait(timeout=2)
+                    threading.Timer(0.03, release_close.set).start()
+                    return (tmpdir,)
+
+                app.window.create_file_dialog.side_effect = _pick_then_close
+                with patch.dict(sys.modules, {"webview": _FAKE_WEBVIEW}):
+                    assert not js_api.browse_folder()
+                assert frame.folder_path == orig_folder
+                assert app.sync_folder == orig_folder
+            finally:
+                release_close.set()
+                self._stop_loop_thread(app, thread)
 
     def test_main_app_run_gates_pushes_on_loaded_with_parallel_load_and_close(
         self,
