@@ -60,9 +60,14 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: |
           mkdir -p "${{ runner.temp }}/ffmpeg"
-          curl -fsSL https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-arm64 -o "${{ runner.temp }}/ffmpeg/ffmpeg"
-          curl -fsSL https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffprobe-darwin-arm64 -o "${{ runner.temp }}/ffmpeg/ffprobe"
-          chmod +x "${{ runner.temp }}/ffmpeg/ffmpeg" "${{ runner.temp }}/ffmpeg/ffprobe"
+          cd "${{ runner.temp }}/ffmpeg"
+          for tool in ffmpeg ffprobe; do
+            url=$(curl -fsSL -o "${tool}.zip" -w '%{url_effective}' "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/${tool}.zip")
+            curl -fsSL "${url}.sha256" | shasum -a 256 -c -
+            unzip -qo "${tool}.zip"
+            rm -f "${tool}.zip"
+          done
+          chmod +x ffmpeg ffprobe
           echo "${{ runner.temp }}/ffmpeg" >> "$GITHUB_PATH"
 
       - name: Set up Python
