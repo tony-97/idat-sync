@@ -156,6 +156,7 @@ jobs:
           --hidden-import yt_dlp.extractor \
           --hidden-import yt_dlp.postprocessor \
           --add-data "src/idat_sync/ui/index.html${SEP}idat_sync/ui" \
+          --add-data "src/idat_sync/ui/prerender${SEP}idat_sync/ui/prerender" \
           --add-data "src/idat_sync/ui/icon.png${SEP}idat_sync/ui" \
           --add-data "src/idat_sync/ui/icon.ico${SEP}idat_sync/ui" \
           --add-binary "$FFMPEG_PATH${SEP}." \
