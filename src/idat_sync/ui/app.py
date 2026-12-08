@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import importlib
 import importlib.resources
+import sys
 import threading
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -51,6 +52,39 @@ class _AppDeps:
     sync_service_factory: SyncServiceFactory
     options: AppOptions
     platform: PlatformHost
+
+
+_WINDOW_WIDTH = 1100
+_WINDOW_HEIGHT = 720
+
+
+def _centered_window_kwargs(webview: Any) -> dict[str, int]:  # noqa: ANN401
+    """Compute centered size and position inside the primary working area.
+
+    Works around a pywebview WinForms bug where ``StartPosition = CenterScreen``
+    is set after ``self.Handle`` is created, leaving the window top-left.
+    """
+    if sys.platform != "win32":
+        return {"width": _WINDOW_WIDTH, "height": _WINDOW_HEIGHT}
+    screens = getattr(webview, "screens", None)
+    if not isinstance(screens, (list, tuple)) or not screens:
+        return {"width": _WINDOW_WIDTH, "height": _WINDOW_HEIGHT}
+    screen = next((s for s in screens if (s.x, s.y) == (0, 0)), screens[0])
+    frame = getattr(screen, "frame", None)
+    if frame is not None and all(
+        hasattr(frame, attr) for attr in ("X", "Y", "Width", "Height")
+    ):
+        area_x, area_y, area_w, area_h = frame.X, frame.Y, frame.Width, frame.Height
+    else:
+        area_x, area_y, area_w, area_h = screen.x, screen.y, screen.width, screen.height
+    width = min(_WINDOW_WIDTH, area_w)
+    height = min(_WINDOW_HEIGHT, area_h)
+    return {
+        "width": width,
+        "height": height,
+        "x": area_x + (area_w - width) // 2,
+        "y": area_y + (area_h - height) // 2,
+    }
 
 
 def _start_webview(webview: Any, platform: PlatformHost) -> None:  # noqa: ANN401
@@ -301,9 +335,8 @@ class MainApp:  # pylint: disable=too-many-public-methods
                     "IDAT Sync",
                     html=load_ui_html(theme=self.theme, platform=self._deps.platform),
                     js_api=JsApi(self),
-                    width=1100,
-                    height=720,
                     min_size=(400, 500),
+                    **_centered_window_kwargs(webview),
                 )
             self._hook_window_events()
             if isinstance(self._frame, SyncFrame) and not self._frame.courses_loaded:

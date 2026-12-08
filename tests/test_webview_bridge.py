@@ -778,6 +778,78 @@ class TestJsApiConcurrencyAndShutdown(unittest.TestCase):
             app.push_state()
             fake_window.run_js.assert_not_called()
 
+    def test_run_centers_window_within_working_area(self) -> None:
+        """Center the window inside the primary working area when screens exist."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SyncConfig(
+                session_file=Path(tmp) / "session.json",
+                preferences_file=Path(tmp) / "preferences.json",
+            )
+            app = make_test_main_app(cfg, window=None)
+            fake_window = MagicMock()
+            fake_window.events = types.SimpleNamespace()
+            fake_screen = types.SimpleNamespace(
+                x=0,
+                y=0,
+                width=1366,
+                height=768,
+                frame=types.SimpleNamespace(X=0, Y=0, Width=1366, Height=720),
+            )
+            fake_webview = MagicMock(
+                screens=[fake_screen],
+                create_window=MagicMock(return_value=fake_window),
+                start=MagicMock(),
+            )
+            with (
+                patch.dict(sys.modules, {"webview": fake_webview}),
+                patch("idat_sync.ui.app.sys.platform", "win32"),
+            ):
+                app.run()
+
+            kwargs = fake_webview.create_window.call_args.kwargs
+            assert (
+                kwargs["width"],
+                kwargs["height"],
+                kwargs["x"],
+                kwargs["y"],
+            ) == (1100, 720, 133, 0)
+
+    def test_run_clamps_window_on_small_scaled_screen(self) -> None:
+        """Clamp window size and keep top-left inside small working areas."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = SyncConfig(
+                session_file=Path(tmp) / "session.json",
+                preferences_file=Path(tmp) / "preferences.json",
+            )
+            app = make_test_main_app(cfg, window=None)
+            fake_window = MagicMock()
+            fake_window.events = types.SimpleNamespace()
+            fake_screen = types.SimpleNamespace(
+                x=0,
+                y=0,
+                width=1093,
+                height=614,
+                frame=types.SimpleNamespace(X=0, Y=0, Width=1093, Height=576),
+            )
+            fake_webview = MagicMock(
+                screens=[fake_screen],
+                create_window=MagicMock(return_value=fake_window),
+                start=MagicMock(),
+            )
+            with (
+                patch.dict(sys.modules, {"webview": fake_webview}),
+                patch("idat_sync.ui.app.sys.platform", "win32"),
+            ):
+                app.run()
+
+            kwargs = fake_webview.create_window.call_args.kwargs
+            assert (
+                kwargs["width"],
+                kwargs["height"],
+                kwargs["x"],
+                kwargs["y"],
+            ) == (1093, 576, 0, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
