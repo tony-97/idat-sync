@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html as html_lib
 import importlib
 import importlib.resources
+import json
 import sys
 import threading
 from dataclasses import dataclass, replace
@@ -29,12 +31,13 @@ from idat_sync.ui.preferences import (
 from idat_sync.ui.sync_frame import SyncFrame
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Mapping
     from pathlib import Path
 
     from idat_sync.application.auth_service import AuthService
     from idat_sync.application.ports import Credentials
     from idat_sync.application.sync_service import IDATSync
+    from idat_sync.ui.preferences import Locale, Theme
 
 type SyncServiceFactory = Callable[[Credentials], Awaitable[IDATSync]]
 
@@ -98,24 +101,98 @@ def _start_webview(webview: Any, platform: PlatformHost) -> None:  # noqa: ANN40
         webview.start(**start_kwargs)
 
 
+_FOLDER_PLACEHOLDER = "__IDAT_FOLDER_PATH__"
+
+
+def _safe_json_for_script(payload: Mapping[str, Any]) -> str:
+    raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return (
+        raw_json.replace("&", "\\u0026")
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _match_startup_view(state: Mapping[str, Any]) -> str | None:
+    if state.get("error"):
+        return None
+    view = state.get("view")
+    matched: str | None = None
+    if (
+        view == "login"
+        and not state.get("mfa_open")
+        and not state.get("is_login")
+        and not state.get("username")
+    ):
+        matched = "login"
+    elif (
+        view == "sync"
+        and not state.get("courses_loaded")
+        and not state.get("is_syncing")
+    ):
+        if not state.get("folder_path"):
+            matched = "onboarding"
+        elif not state.get("courses"):
+            matched = "workspace"
+    return matched
+
+
+def _resolve_startup_prefs(
+    initial_state: Mapping[str, Any], host: PlatformHost
+) -> tuple[Theme | None, Locale]:
+    raw_theme = initial_state.get("theme")
+    if is_supported_theme(raw_theme):
+        resolved_theme: Theme | None = raw_theme
+    else:
+        sys_theme = host.system_theme()
+        resolved_theme = sys_theme if is_supported_theme(sys_theme) else None
+    raw_locale = initial_state.get("locale")
+    if is_supported_locale(raw_locale):
+        return resolved_theme, raw_locale
+    sys_locale = host.system_locale()
+    return resolved_theme, sys_locale if is_supported_locale(sys_locale) else "en"
+
+
 def load_ui_html(
-    theme: ThemeSetting = "",
+    initial_state: Mapping[str, Any],
     *,
     platform: PlatformHost | None = None,
 ) -> str:
-    """Load the bundled single-file SolidJS HTML UI asset."""
-    html = (
-        importlib.resources.files("idat_sync.ui")
-        .joinpath("index.html")
-        .read_text(encoding="utf-8")
-    )
+    """Load the bundled SolidJS HTML with theme, locale, state, and fragment."""
+    ui_files = importlib.resources.files("idat_sync.ui")
+    html = ui_files.joinpath("index.html").read_text(encoding="utf-8")
     # shortcut: read once at startup (no live switch until restart);
     # Android WebView ignores prefers-color-scheme under p4a's default theme.
     host = platform or NativePlatformHost()
-    resolved_theme = theme if is_supported_theme(theme) else host.system_theme()
-    if resolved_theme:
-        html = html.replace("<html", f'<html data-theme="{resolved_theme}"', 1)
-    return html
+    resolved_theme, resolved_locale = _resolve_startup_prefs(initial_state, host)
+
+    html_attrs = f'lang="{resolved_locale}"'
+    if resolved_theme is not None:
+        html_attrs = f'data-theme="{resolved_theme}" {html_attrs}'
+    html = html.replace('<html lang="en"', f"<html {html_attrs}", 1)
+
+    state_payload = {**initial_state, "locale": resolved_locale}
+    html = html.replace(
+        "<!--INITIAL_STATE-->",
+        f"<script>window.__INITIAL_STATE__={_safe_json_for_script(state_payload)};"
+        "</script>",
+        1,
+    )
+
+    fragment = ""
+    fragment_name = _match_startup_view(initial_state)
+    if fragment_name is not None:
+        fragment = ui_files.joinpath(
+            "prerender", f"{fragment_name}-{resolved_locale}.html"
+        ).read_text(encoding="utf-8")
+        if fragment_name == "workspace":
+            fragment = fragment.replace(
+                _FOLDER_PLACEHOLDER,
+                html_lib.escape(str(initial_state["folder_path"]), quote=True),
+            )
+    return html.replace("<!--APP_HTML-->", fragment, 1)
 
 
 class MainApp:  # pylint: disable=too-many-public-methods
@@ -333,7 +410,7 @@ class MainApp:  # pylint: disable=too-many-public-methods
             if self._bridge.window is None:
                 self._bridge.window = webview.create_window(
                     "IDAT Sync",
-                    html=load_ui_html(theme=self.theme, platform=self._deps.platform),
+                    html=load_ui_html(self.get_state(), platform=self._deps.platform),
                     js_api=JsApi(self),
                     min_size=(400, 500),
                     **_centered_window_kwargs(webview),

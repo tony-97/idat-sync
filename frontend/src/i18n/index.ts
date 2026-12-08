@@ -20,11 +20,23 @@ export type PluralBase =
   StripSuffix<UiKey, "_one"> & StripSuffix<UiKey, "_other">;
 
 export function detectLocale(): Locale {
+  if (appState.locale === "en" || appState.locale === "es") {
+    return appState.locale;
+  }
+  if (typeof document !== "undefined") {
+    const docLang = (document.documentElement.lang || "").toLowerCase();
+    if (docLang.startsWith("es")) return "es";
+    if (docLang.startsWith("en")) return "en";
+  }
   const lang = typeof navigator !== "undefined" ? navigator.language || "" : "";
   return lang.toLowerCase().startsWith("es") ? "es" : "en";
 }
 
 const [locale, setLocaleSignal] = createSignal<Locale>(detectLocale());
+
+export function setLocale(next: Locale): void {
+  setLocaleSignal(next);
+}
 
 export function useLocaleSync(): void {
   createEffect(

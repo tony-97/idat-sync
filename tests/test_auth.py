@@ -3,8 +3,6 @@
 
 import ast
 import asyncio
-import importlib.resources
-import importlib.util
 import inspect
 import json
 import sys
@@ -1590,11 +1588,7 @@ class TestSyncFrame(unittest.TestCase):
                 preferences_file=Path(tmpdir) / "preferences.json",
             )
             app = make_test_main_app(cfg)
-            expected_html = (
-                importlib.resources.files("idat_sync.ui")
-                .joinpath("index.html")
-                .read_text(encoding="utf-8")
-            )
+            expected_html = app_module.load_ui_html(app.get_state())
             closing_handlers = []
             fake_window = MagicMock()
             fake_window.events.closing.__iadd__.side_effect = lambda fn: (
@@ -1659,6 +1653,7 @@ class TestSyncFrame(unittest.TestCase):
                 fake_webview.create_window.return_value = fake_window
                 fake_platform = MagicMock(spec=PlatformHost)
                 fake_platform.system_theme.return_value = None
+                fake_platform.system_locale.return_value = None
                 fake_platform.icon_resource_name.return_value = expected_name
                 app = make_test_main_app(config, platform=fake_platform)
                 with patch.dict(sys.modules, {"webview": fake_webview}):
@@ -1673,7 +1668,7 @@ class TestSyncFrame(unittest.TestCase):
 
     def test_bundled_html_is_non_empty_and_has_no_external_cdn_links(self):
         """Assert bundled index.html is self-contained without Google Fonts CDN."""
-        html = app_module.load_ui_html()
+        html = app_module.load_ui_html({"view": "login"})
         assert html.strip()
         assert "fonts.googleapis.com" not in html
         assert "idat:state" in html
@@ -1683,7 +1678,7 @@ class TestSyncFrame(unittest.TestCase):
 
     def test_bundled_html_layout_and_responsive_panels(self):
         """Assert full-width bars, zero .selbar/.ctog, and toggleable panels."""
-        html = app_module.load_ui_html()
+        html = app_module.load_ui_html({"view": "login"})
         assert ".selbar" not in html
         assert "selbar" not in html
         assert ".ctog" not in html
@@ -2735,41 +2730,122 @@ class TestOpenFilePackaging(unittest.TestCase):
 
     def test_bundled_html_wires_open_file(self):
         """Assert the compiled SolidJS bundle wires the open_file JS API call."""
-        html = app_module.load_ui_html()
+        html = app_module.load_ui_html({"view": "login"})
         assert "open_file" in html
 
     def test_load_ui_html_applies_platform_system_theme(self):
         """Inject data-theme on <html> from PlatformHost.system_theme()."""
         desktop_platform = MagicMock(spec=PlatformHost)
         desktop_platform.system_theme.return_value = None
+        desktop_platform.system_locale.return_value = None
         assert (
             'data-theme="'
-            not in app_module.load_ui_html(platform=desktop_platform)[:120]
+            not in app_module.load_ui_html(
+                {"view": "login"}, platform=desktop_platform
+            )[:120]
         )
 
         dark_platform = MagicMock(spec=PlatformHost)
         dark_platform.system_theme.return_value = "dark"
+        dark_platform.system_locale.return_value = None
         assert (
             '<html data-theme="dark"'
-            in app_module.load_ui_html(platform=dark_platform)[:120]
+            in app_module.load_ui_html({"view": "login"}, platform=dark_platform)[:120]
         )
 
         light_platform = MagicMock(spec=PlatformHost)
         light_platform.system_theme.return_value = "light"
+        light_platform.system_locale.return_value = None
         assert (
             '<html data-theme="light"'
-            in app_module.load_ui_html(platform=light_platform)[:120]
+            in app_module.load_ui_html({"view": "login"}, platform=light_platform)[:120]
         )
 
         # Persisted theme overrides platform system_theme
         assert (
             '<html data-theme="light"'
-            in app_module.load_ui_html(theme="light", platform=dark_platform)[:120]
+            in app_module.load_ui_html(
+                {"view": "login", "theme": "light"}, platform=dark_platform
+            )[:120]
         )
         assert (
             '<html data-theme="dark"'
-            in app_module.load_ui_html(theme="dark", platform=desktop_platform)[:120]
+            in app_module.load_ui_html(
+                {"view": "login", "theme": "dark"}, platform=desktop_platform
+            )[:120]
         )
+
+    def test_load_ui_html_resolves_locale_and_injects_prerender_fragments(self):
+        """Inject lang and matching startup fragments via PlatformHost."""
+        es_platform = MagicMock(spec=PlatformHost)
+        es_platform.system_theme.return_value = None
+        es_platform.system_locale.return_value = "es"
+
+        unknown_platform = MagicMock(spec=PlatformHost)
+        unknown_platform.system_theme.return_value = None
+        unknown_platform.system_locale.return_value = None
+
+        es_html = app_module.load_ui_html(
+            {"view": "login", "locale": ""}, platform=es_platform
+        )
+        assert '<html lang="es">' in es_html[:120]
+        assert "Iniciar sesión" in es_html.split('<div id="root">', 1)[1]
+
+        en_html = app_module.load_ui_html(
+            {"view": "login", "locale": ""}, platform=unknown_platform
+        )
+        assert '<html lang="en">' in en_html[:120]
+        assert "Sign in" in en_html.split('<div id="root">', 1)[1]
+
+        override_html = app_module.load_ui_html(
+            {"view": "login", "locale": "en"}, platform=es_platform
+        )
+        assert '<html lang="en">' in override_html[:120]
+
+        onboarding_html = app_module.load_ui_html(
+            {"view": "sync", "folder_path": "", "courses_loaded": False},
+            platform=unknown_platform,
+        )
+        assert '<div id="root"><div' in onboarding_html
+
+    def test_load_ui_html_escapes_workspace_and_skips_non_startup_root(self):
+        """Escape folder_path in workspace and leave #root empty for non-startup."""
+        unknown_platform = MagicMock(spec=PlatformHost)
+        unknown_platform.system_theme.return_value = None
+        unknown_platform.system_locale.return_value = None
+
+        xss_path = "/var/idat-sync/</script><img src=x>"
+        workspace_html = app_module.load_ui_html(
+            {
+                "view": "sync",
+                "folder_path": xss_path,
+                "courses": [],
+                "courses_loaded": False,
+                "is_syncing": False,
+                "error": "",
+            },
+            platform=unknown_platform,
+        )
+        root_and_after = workspace_html.split('<div id="root">', 1)[1]
+        head_only = workspace_html.split("<body", 1)[0]
+        assert "__IDAT_FOLDER_PATH__" not in workspace_html
+        assert "/var/idat-sync/&lt;/script&gt;&lt;img src=x&gt;" in root_and_after
+        assert "</script><img" not in workspace_html
+        assert "\\u003c/script\\u003e" in head_only
+
+        for bad_state in (
+            {"view": "login", "mfa_open": True},
+            {"view": "sync", "folder_path": "/var/idat-sync/a", "is_syncing": True},
+            {"view": "login", "error": "Invalid credentials"},
+            {
+                "view": "sync",
+                "folder_path": "/var/idat-sync/a",
+                "courses": [{"id": 1, "name": "Math"}],
+            },
+        ):
+            non_startup = app_module.load_ui_html(bad_state, platform=unknown_platform)
+            assert '<div id="root"></div>' in non_startup
+            assert "window.__INITIAL_STATE__=" in non_startup
 
     def test_pick_folder_delegates_to_platform_host(self):
         """MainApp.pick_folder passes window and sync_folder to PlatformHost."""
@@ -2797,6 +2873,7 @@ class TestOpenFilePackaging(unittest.TestCase):
             )
             fake_platform = MagicMock(spec=PlatformHost)
             fake_platform.system_theme.return_value = None
+            fake_platform.system_locale.return_value = "es"
             fake_platform.icon_resource_name.return_value = None
             app = make_test_main_app(cfg, platform=fake_platform)
             app.set_theme("dark")
@@ -2808,7 +2885,9 @@ class TestOpenFilePackaging(unittest.TestCase):
                 app.run()
 
             html_arg = fake_webview.create_window.call_args.kwargs["html"]
-            assert '<html data-theme="dark"' in html_arg[:120]
+            assert '<html data-theme="dark" lang="es">' in html_arg[:120]
+            assert "window.__INITIAL_STATE__=" in html_arg
+            assert '<div id="root"><div' in html_arg
 
 
 class TestNativePlatformHost(unittest.TestCase):
@@ -3022,6 +3101,59 @@ class TestNativePlatformHost(unittest.TestCase):
         ):
             with patch.object(platform_module.sys, "platform", platform_val):
                 assert desktop.icon_resource_name() == expected
+
+    def test_system_locale(self):
+        """Normalize desktop OS locale and Android Locale.getDefault()."""
+        desktop = platform_module.DesktopPlatformHost()
+        android = platform_module.AndroidPlatformHost()
+
+        with patch(
+            "idat_sync.ui.platform.locale.getlocale", return_value=("es_PE", "UTF-8")
+        ):
+            assert desktop.system_locale() == "es"
+
+        with patch(
+            "idat_sync.ui.platform.locale.getlocale", return_value=("en_US", "UTF-8")
+        ):
+            assert desktop.system_locale() == "en"
+
+        with patch(
+            "idat_sync.ui.platform.locale.getlocale", return_value=("fr_FR", "UTF-8")
+        ):
+            assert desktop.system_locale() == "en"
+
+        with (
+            patch("idat_sync.ui.platform.locale.getlocale", return_value=(None, None)),
+            patch.dict(
+                platform_module.os.environ, {"LC_ALL": "es_ES.UTF-8"}, clear=False
+            ),
+        ):
+            assert desktop.system_locale() == "es"
+
+        with (
+            patch("idat_sync.ui.platform.locale.getlocale", return_value=(None, None)),
+            patch.dict(
+                platform_module.os.environ, {"LC_ALL": "", "LANG": ""}, clear=False
+            ),
+        ):
+            assert desktop.system_locale() is None
+
+        def make_jnius_locale(lang: str) -> MagicMock:
+            locale_cls = MagicMock()
+            locale_cls.getDefault.return_value.getLanguage.return_value = lang
+            return MagicMock(autoclass=MagicMock(return_value=locale_cls))
+
+        with patch.dict(sys.modules, {"jnius": make_jnius_locale("es")}):
+            assert android.system_locale() == "es"
+
+        with patch.dict(sys.modules, {"jnius": make_jnius_locale("en")}):
+            assert android.system_locale() == "en"
+
+        broken_jnius = MagicMock(
+            autoclass=MagicMock(side_effect=RuntimeError("jni unavailable"))
+        )
+        with patch.dict(sys.modules, {"jnius": broken_jnius}):
+            assert android.system_locale() is None
 
 
 if __name__ == "__main__":

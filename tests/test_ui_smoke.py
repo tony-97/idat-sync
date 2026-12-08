@@ -157,20 +157,14 @@ def _base_state(**overrides: Any) -> dict[str, Any]:
     return state
 
 
-def _run_ui_scenario(
-    initial_state: dict[str, Any],
-    scenario_js: str,
+def _run_chromium_page(
+    html: str,
     *,
-    pre_mount_js: str = _DEFAULT_PRE_MOUNT_JS,
+    extra_chromium_args: tuple[str, ...] = (),
+    strict_console: bool = False,
 ) -> tuple[dict[str, Any], list[list[Any]]]:
-    """Run ``scenario_js`` against compiled index.html in headless Chromium."""
+    """Load ``html`` in headless Chromium and parse its smoke result payload."""
     assert _CHROMIUM_BIN is not None
-    harness = _HARNESS_TEMPLATE.format(
-        initial_state=json.dumps(initial_state).replace("<", r"\u003c"),
-        pre_mount_js=pre_mount_js,
-        scenario_js=scenario_js,
-    )
-    html = load_ui_html().replace("<head>", f"<head>{harness}", 1)
     with tempfile.TemporaryDirectory() as tmpdir:
         page = Path(tmpdir) / "index.html"
         page.write_text(html, encoding="utf-8")
@@ -181,10 +175,10 @@ def _run_ui_scenario(
             f"--user-data-dir={Path(tmpdir) / 'profile'}",
             "--virtual-time-budget=3000",
             "--dump-dom",
+            *extra_chromium_args,
+            *(["--no-sandbox"] if sys.platform.startswith("linux") else []),
+            page.as_uri(),
         ]
-        if sys.platform.startswith("linux"):
-            cmd.append("--no-sandbox")
-        cmd.append(page.as_uri())
         proc = subprocess.run(  # noqa: S603
             cmd,
             capture_output=True,
@@ -197,7 +191,34 @@ def _run_ui_scenario(
     assert match is not None, f"Smoke result tag missing. stderr={proc.stderr[:400]}"
     payload = json.loads(match.group(1))
     assert payload["errors"] == [], f"Uncaught UI errors: {payload['errors']}"
+    if strict_console:
+        assert payload["warns"] == [], f"Console warnings: {payload['warns']}"
+        assert payload["consoleErrors"] == [], (
+            f"Console errors: {payload['consoleErrors']}"
+        )
     return payload["data"], payload["apiCalls"]
+
+
+def _run_ui_scenario(
+    initial_state: dict[str, Any],
+    scenario_js: str,
+    *,
+    pre_mount_js: str = _DEFAULT_PRE_MOUNT_JS,
+    extra_chromium_args: tuple[str, ...] = (),
+    strict_console: bool = False,
+) -> tuple[dict[str, Any], list[list[Any]]]:
+    """Run ``scenario_js`` against compiled index.html in headless Chromium."""
+    harness = _HARNESS_TEMPLATE.format(
+        initial_state=json.dumps(initial_state).replace("<", r"\u003c"),
+        pre_mount_js=pre_mount_js,
+        scenario_js=scenario_js,
+    )
+    html = load_ui_html(initial_state).replace("<head>", f"<head>{harness}", 1)
+    return _run_chromium_page(
+        html,
+        extra_chromium_args=extra_chromium_args,
+        strict_console=strict_console,
+    )
 
 
 @unittest.skipUnless(
@@ -600,6 +621,201 @@ class TestCompiledUiSmoke(unittest.TestCase):
             "hydratedSignIn": True,
             "getStateCalls": 1,
         }
+
+    def test_prerendered_startup_views_hydrate_cleanly(self) -> None:
+        """All 6 startup views hydrate cleanly with working interactive controls."""
+        theme_titles = {"en": "Toggle theme", "es": "Cambiar tema"}
+        cases: list[tuple[dict[str, Any], dict[str, str]]] = [
+            (
+                {
+                    "view": "login",
+                    "mfa_open": False,
+                    "is_login": False,
+                    "error": "",
+                    "username": "",
+                },
+                {"en": "Sign in to IDAT Sync", "es": "Inicia sesión en IDAT Sync"},
+            ),
+            (
+                {
+                    "view": "sync",
+                    "folder_path": "",
+                    "courses_loaded": False,
+                    "is_syncing": False,
+                    "error": "",
+                },
+                {
+                    "en": "Keep your course files in sync",
+                    "es": "Mantén tus archivos de cursos sincronizados",
+                },
+            ),
+            (
+                {
+                    "view": "sync",
+                    "folder_path": "/var/idat-sync/courses",
+                    "courses": [],
+                    "courses_loaded": False,
+                    "is_syncing": False,
+                    "can_sync": True,
+                    "can_download": True,
+                    "status": "Loading courses...",
+                    "status_msg": {"code": "loading_courses"},
+                    "error": "",
+                },
+                {"en": "Loading courses...", "es": "Cargando cursos..."},
+            ),
+        ]
+        for base_state, expected_texts in cases:
+            for loc, expected_text in expected_texts.items():
+                state = _base_state(**base_state, locale=loc)
+                raw_html = load_ui_html(state)
+                assert '<div id="root"><div' in raw_html
+                assert expected_text in raw_html.split('<div id="root">', 1)[1]
+                data, calls = _run_ui_scenario(
+                    state,
+                    f"""
+                    data.hasExpected = document.body.innerText.includes(
+                      {json.dumps(expected_text)}
+                    );
+                    data.lang = document.documentElement.lang;
+                    buttonByTitle({json.dumps(theme_titles[loc])}).click();
+                    await tick();
+                    data.themeAfterClick =
+                      document.documentElement.getAttribute("data-theme");
+                    """,
+                    strict_console=True,
+                )
+                assert data == {
+                    "hasExpected": True,
+                    "lang": loc,
+                    "themeAfterClick": "light",
+                }
+                assert ["set_theme", "light"] in calls
+
+    def test_hydrated_workspace_tracks_desktop_viewport(self) -> None:
+        """Post-mount isDesktop and enabled Sync button match viewport width."""
+        ws_state = _base_state(
+            view="sync",
+            folder_path="/var/idat-sync/courses",
+            courses=[],
+            courses_loaded=False,
+            is_syncing=False,
+            can_sync=True,
+            can_download=True,
+            status="Loading courses...",
+            status_msg={"code": "loading_courses"},
+            error="",
+            locale="en",
+        )
+        desktop_data, _ = _run_ui_scenario(
+            ws_state,
+            """
+            const btn = buttonByTitle("Toggle courses");
+            data.toggleActive = btn ? btn.className.includes("bg-accent-soft") : null;
+            data.syncEnabled = buttonByText("Sync").disabled === false;
+            """,
+            extra_chromium_args=("--window-size=1280,800",),
+            strict_console=True,
+        )
+        assert desktop_data == {"toggleActive": True, "syncEnabled": True}
+
+        mobile_data, _ = _run_ui_scenario(
+            ws_state,
+            """
+            const btn = buttonByTitle("Toggle courses");
+            data.toggleActive = btn ? btn.className.includes("bg-accent-soft") : null;
+            """,
+            extra_chromium_args=("--window-size=390,844",),
+            strict_console=True,
+        )
+        assert mobile_data["toggleActive"] is False
+
+    def test_initial_state_reconciles_on_ready_and_escapes_folder(self) -> None:
+        """Inline state renders pre-ready, escapes XSS, and reconciles on ready."""
+        xss_path = "/var/idat-sync/</script><img src=x>"
+        state = _base_state(
+            view="sync",
+            folder_path=xss_path,
+            courses=[],
+            courses_loaded=False,
+            is_syncing=False,
+            can_sync=True,
+            can_download=True,
+            status="Loading courses...",
+            status_msg={"code": "loading_courses"},
+            error="",
+            locale="en",
+        )
+        data, _ = _run_ui_scenario(
+            state,
+            """
+            const el = document.querySelector("[data-bridge-ready]");
+            data.bridgeReadyBefore = el?.getAttribute("data-bridge-ready");
+            data.inlinePath = window.__INITIAL_STATE__?.folder_path;
+            data.hasPathText = document.body.innerText.includes(
+              "/var/idat-sync/<" + "/script><img src=x>"
+            );
+            data.injectedImgs = document.querySelectorAll("img").length;
+
+            window.pywebview = {
+              api: {
+                get_state: () => ({
+                  ...initialState,
+                  status: "Sync done.",
+                  status_msg: { code: "sync_done" },
+                }),
+              },
+            };
+            window.dispatchEvent(new Event("pywebviewready"));
+            await tick();
+            data.bridgeReadyAfter = el?.getAttribute("data-bridge-ready");
+            data.reconciledDone = document.body.innerText.includes("Sync done.");
+            """,
+            pre_mount_js="",
+            strict_console=True,
+        )
+        assert data == {
+            "bridgeReadyBefore": "false",
+            "inlinePath": xss_path,
+            "hasPathText": True,
+            "injectedImgs": 0,
+            "bridgeReadyAfter": "true",
+            "reconciledDone": True,
+        }
+
+    def test_empty_and_comment_root_fall_back_to_render(self) -> None:
+        """Non-startup empty root and Vite-dev comment-only root use render()."""
+        non_startup = _base_state(view="login", mfa_open=True, locale="en")
+        raw_html = load_ui_html(non_startup)
+        assert '<div id="root"></div>' in raw_html
+        dev_like_html = re.sub(
+            r"<script>window\._\$HY.*?</script>",
+            "<!--HYDRATION_SCRIPT-->",
+            raw_html.replace(
+                '<div id="root"></div>',
+                '<div id="root"><!--APP_HTML--></div>',
+                1,
+            ),
+            count=1,
+            flags=re.DOTALL,
+        )
+        assert "window._$HY" not in dev_like_html
+        harness = _HARNESS_TEMPLATE.format(
+            initial_state=json.dumps(non_startup).replace("<", r"\u003c"),
+            pre_mount_js=_DEFAULT_PRE_MOUNT_JS,
+            scenario_js="""
+            data.mfaVisible = document.body.innerText.includes(
+              "Enter your verification code",
+            );
+            data.hasHy = "_$HY" in window;
+            """,
+        )
+        for html_variant, expect_hy in ((raw_html, True), (dev_like_html, False)):
+            data, _ = _run_chromium_page(
+                html_variant.replace("<head>", f"<head>{harness}", 1),
+                strict_console=True,
+            )
+            assert data == {"mfaVisible": True, "hasHy": expect_hy}
 
 
 @unittest.skipUnless(

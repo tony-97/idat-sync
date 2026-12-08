@@ -44,7 +44,11 @@ const INITIAL_STATE: AppState = {
   activity: EMPTY_ACTIVITY,
 };
 
-const [appState, setAppState] = createStore<AppState>(INITIAL_STATE);
+const [appState, setAppState] = createStore<AppState>(
+  normalizeState(
+    typeof window !== "undefined" ? window.__INITIAL_STATE__ : undefined,
+  ),
+);
 const [progressById, setProgressById] = createStore<
   Record<string, FileProgressPayload>
 >({});
@@ -125,6 +129,10 @@ async function hydrateFromPython(): Promise<void> {
   const raw = await api.get_state();
   if (!raw || hasPushedState) return;
   applyPythonState(raw);
+}
+
+export function seedInitialState(raw?: Partial<AppState> | null): void {
+  setAppState(reconcile(normalizeState(raw)));
 }
 
 export function initBridge(): void {

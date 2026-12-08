@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import importlib
+import locale
 import logging
 import mimetypes
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from idat_sync.config import is_android
+
+if TYPE_CHECKING:
+    from idat_sync.ui.preferences import Locale, Theme
 
 _logger = logging.getLogger(__name__)
 
@@ -22,6 +26,15 @@ def _android_downloads_dir() -> str:
         / "Download"
         / "idat-sync"
     )
+
+
+def _normalize_locale(raw: str | None) -> Locale | None:
+    if not raw:
+        return None
+    lower = raw.strip().lower()
+    if not lower or lower in {"c", "posix"}:
+        return None
+    return "es" if lower.startswith("es") else "en"
 
 
 class PlatformHost(Protocol):
@@ -36,8 +49,11 @@ class PlatformHost(Protocol):
     def pick_folder(self, window: Any, sync_folder: str) -> str:  # noqa: ANN401
         """Open a native folder picker or return the platform fallback."""
 
-    def system_theme(self) -> str | None:
+    def system_theme(self) -> Theme | None:
         """Return the OS-reported theme (``'dark'``/``'light'``) or ``None``."""
+
+    def system_locale(self) -> Locale | None:
+        """Return the OS-reported locale (``'en'``/``'es'``) or ``None``."""
 
     def icon_resource_name(self) -> str | None:
         """Return the packaged window icon resource name, or ``None``."""
@@ -70,8 +86,12 @@ class NativePlatformHost:
         """Open a native folder picker or return the platform fallback."""
         raise NotImplementedError
 
-    def system_theme(self) -> str | None:
+    def system_theme(self) -> Theme | None:
         """Return the OS-reported theme (``'dark'``/``'light'``) or ``None``."""
+        raise NotImplementedError
+
+    def system_locale(self) -> Locale | None:
+        """Return the OS-reported locale (``'en'``/``'es'``) or ``None``."""
         raise NotImplementedError
 
     def icon_resource_name(self) -> str | None:
@@ -122,9 +142,20 @@ class DesktopPlatformHost(NativePlatformHost):
             return ""
         return selected[0] if isinstance(selected, (list, tuple)) else str(selected)
 
-    def system_theme(self) -> str | None:
+    def system_theme(self) -> Theme | None:
         """Return ``None`` on desktop so WebView uses ``prefers-color-scheme``."""
         return None
+
+    def system_locale(self) -> Locale | None:
+        """Read the desktop OS locale normalized to ``'en'``/``'es'`` or ``None``."""
+        raw: str | None = None
+        try:
+            raw = locale.getlocale()[0]
+        except ValueError:
+            raw = None
+        if not raw:
+            raw = os.environ.get("LC_ALL") or os.environ.get("LANG")
+        return _normalize_locale(raw)
 
     def icon_resource_name(self) -> str | None:
         """Return ``icon.ico`` on Windows and ``icon.png`` on other desktops."""
@@ -164,9 +195,9 @@ class AndroidPlatformHost(NativePlatformHost):
         del window, sync_folder
         return _android_downloads_dir()
 
-    def system_theme(self) -> str | None:
+    def system_theme(self) -> Theme | None:
         """Read Android night mode via JNI; return ``None`` on error."""
-        theme: str | None = None
+        theme: Theme | None = None
         try:
             jnius = importlib.import_module("jnius")
             activity = jnius.autoclass("org.kivy.android.PythonActivity").mActivity
@@ -182,6 +213,16 @@ class AndroidPlatformHost(NativePlatformHost):
         except Exception:
             return None
         return theme
+
+    def system_locale(self) -> Locale | None:
+        """Read Android ``Locale.getDefault()`` normalized to ``'en'``/``'es'``."""
+        try:
+            jnius = importlib.import_module("jnius")
+            locale_cls = jnius.autoclass("java.util.Locale")
+            lang = str(locale_cls.getDefault().getLanguage() or "")
+        except Exception:
+            return None
+        return _normalize_locale(lang)
 
     def icon_resource_name(self) -> str | None:
         """Return ``None`` on Android (window icon comes from APK metadata)."""

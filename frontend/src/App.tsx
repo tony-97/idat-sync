@@ -26,11 +26,18 @@ export const App: Component = () => {
   const [activityOpen, setActivityOpen] = createSignal(false);
   const [flashFileId, setFlashFileId] = createSignal<string | null>(null);
 
-  const desktopMql = window.matchMedia("(min-width: 60rem)");
-  const [isDesktop, setIsDesktop] = createSignal(desktopMql.matches);
+  const [isDesktop, setIsDesktop] = createSignal(false);
+  let desktopMql: MediaQueryList | undefined;
   const onDesktopChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
-  desktopMql.addEventListener("change", onDesktopChange);
-  onCleanup(() => desktopMql.removeEventListener("change", onDesktopChange));
+  createEffect(
+    () => undefined,
+    () => {
+      desktopMql = window.matchMedia("(min-width: 60rem)");
+      setIsDesktop(desktopMql.matches);
+      desktopMql.addEventListener("change", onDesktopChange);
+    },
+  );
+  onCleanup(() => desktopMql?.removeEventListener("change", onDesktopChange));
 
   createEffect(
     () => appState.is_syncing,

@@ -189,5 +189,6 @@ declare global {
 
   interface Window {
     pywebview?: { api?: PywebviewApi };
+    __INITIAL_STATE__?: Partial<AppState>;
   }
 }

@@ -38,7 +38,7 @@ colab = ["moviepy", "weasyprint"]
 idat_sync = "idat_sync.main:main"
 
 [tool.setuptools.package-data]
-"idat_sync.ui" = ["index.html", "icon.png", "icon.ico"]
+"idat_sync.ui" = ["index.html", "prerender/*.html", "icon.png", "icon.ico"]
 
 [dependency-groups]
 dev = ["ruff>=0.17.6", "pylint>=4.1.5", "mypy>=2.4.1"]
