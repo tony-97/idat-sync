@@ -126,21 +126,36 @@ def _cloak_win32_window(window: Any) -> None:  # noqa: ANN401
     user32.SetLayeredWindowAttributes(hwnd, 0, 0, _LWA_ALPHA)
 
 
+def _cloak_gtk_window(window: Any) -> None:  # noqa: ANN401
+    """Hide a GTK window via opacity=0 so WebKitGTK keeps rAF/CSS active."""
+    native = getattr(window, "native", None)
+    if native is None:
+        return
+    for method, value in (
+        ("set_opacity", 0.0),
+        ("set_skip_taskbar_hint", True),
+        ("set_skip_pager_hint", True),
+        ("set_accept_focus", False),
+    ):
+        if hasattr(native, method):
+            getattr(native, method)(value)
+
+
 def _create_hidden_window(webview: Any, url: str) -> Any:  # noqa: ANN401
-    """Create a hidden pywebview window without freezing WebView2 on Windows."""
-    if sys.platform == "win32":
-        # Form.Hide() sets WebView2 visibilityState='hidden' and freezes CSS/rAF.
+    """Create a hidden pywebview window without freezing WebView2/WebKitGTK."""
+    if sys.platform == "win32" or sys.platform.startswith("linux"):
+        # hide() sets visibilityState='hidden' and freezes Entra ID CSS/rAF slides.
+        cloak = _cloak_win32_window if sys.platform == "win32" else _cloak_gtk_window
         window = webview.create_window(
             "", url, focus=False, frameless=True, shadow=False
         )
         events = getattr(window, "events", None)
         if events is not None and hasattr(events, "before_show"):
-            events.before_show += lambda: _cloak_win32_window(window)
-        _cloak_win32_window(window)
+            events.before_show += lambda: cloak(window)
+        cloak(window)
         return window
     had_windows = bool(getattr(webview, "windows", None))
     window = webview.create_window("", url, hidden=True)
-    # Linux GTK dynamic secondary windows ignore hidden=True once running.
     if had_windows:
         window.hide()
     return window
@@ -154,7 +169,9 @@ def _run_standalone_worker(initial_url: str, stdin: TextIO, stdout: TextIO) -> N
     def _serve(win: Any) -> None:  # noqa: ANN401
         backend = _InProcessWindow(win)
         try:
-            if sys.platform != "win32":
+            if sys.platform.startswith("linux"):
+                _cloak_gtk_window(win)
+            elif sys.platform != "win32":
                 win.hide()
             stdout.write(json.dumps({"ok": True}) + "\n")
             stdout.flush()

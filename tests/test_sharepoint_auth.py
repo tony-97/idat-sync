@@ -520,7 +520,7 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
                 "idat_sync.infrastructure.sharepoint_auth.importlib.import_module",
                 return_value=fake_webview,
             ),
-            patch.object(sys, "platform", "linux"),
+            patch.object(sys, "platform", "darwin"),
         ):
             cookies = asyncio.run(_exercise())
 
@@ -599,6 +599,46 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
             12345, -20, 0x00000080 | 0x00000020 | 0x00080000 | 0x08000000
         )
         fake_user32.SetLayeredWindowAttributes.assert_called_once_with(12345, 0, 0, 0x2)
+
+    def test_pywebview_driver_cloaks_gtk_window_without_hide(self) -> None:
+        """On Linux, cloak via GTK opacity=0 instead of hide() to keep rAF active."""
+        mock_native = MagicMock()
+        mock_window = MagicMock()
+        mock_window.native = mock_native
+        mock_window.events = types.SimpleNamespace(before_show=MagicMock())
+        fake_webview = types.SimpleNamespace(
+            windows=[MagicMock()],
+            create_window=MagicMock(return_value=mock_window),
+        )
+
+        async def _exercise() -> None:
+            driver = PyWebviewDriver()
+            await driver.goto(
+                "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx"
+            )
+            await driver.aclose()
+
+        with (
+            patch(
+                "idat_sync.infrastructure.sharepoint_auth.importlib.import_module",
+                return_value=fake_webview,
+            ),
+            patch.object(sys, "platform", "linux"),
+        ):
+            asyncio.run(_exercise())
+
+        fake_webview.create_window.assert_called_once_with(
+            "",
+            "https://contoso.sharepoint.com/_layouts/15/sharepoint.aspx",
+            focus=False,
+            frameless=True,
+            shadow=False,
+        )
+        mock_window.hide.assert_not_called()
+        mock_native.set_opacity.assert_called_once_with(0.0)
+        assert mock_native.set_skip_taskbar_hint.call_args.args == (True,)
+        assert mock_native.set_skip_pager_hint.call_args.args == (True,)
+        assert mock_native.set_accept_focus.call_args.args == (False,)
 
     def test_pywebview_driver_standalone_mode_uses_subprocess_worker(
         self,
@@ -737,7 +777,7 @@ class TestDriverSelectionAndAdapters(unittest.TestCase):
 
         with (
             patch.dict(sys.modules, {"webview": fake_webview}),
-            patch.object(sys, "platform", "linux"),
+            patch.object(sys, "platform", "darwin"),
             patch.object(
                 sys,
                 "argv",
