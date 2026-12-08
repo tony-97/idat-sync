@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib
+import logging
 import mimetypes
+import os
 import subprocess
 import sys
 from functools import partial
@@ -15,6 +17,21 @@ if TYPE_CHECKING:
 
     WriteLine = Callable[[str], None]
     Converter = Callable[[str], str | None]
+
+_logger = logging.getLogger(__name__)
+
+
+def _mirror_mtime(source_path: Path, output_path: Path) -> None:
+    try:
+        mtime_ns = source_path.stat().st_mtime_ns
+        os.utime(output_path, ns=(mtime_ns, mtime_ns))
+    except (OSError, OverflowError, ValueError) as exc:
+        _logger.warning(
+            "Failed to mirror mtime from '%s' to '%s': %s",
+            source_path,
+            output_path,
+            exc,
+        )
 
 
 def default_write_line(message: str) -> None:
@@ -39,8 +56,11 @@ def html_to_pdf(
 ) -> str:
     """Convert an HTML file to a sibling PDF using lazy-loaded WeasyPrint."""
     weasyprint = importlib.import_module("weasyprint")
-    output_path = str(Path(path).with_suffix(".pdf"))
+    src = Path(path)
+    out = src.with_suffix(".pdf")
+    output_path = str(out)
     weasyprint.HTML(filename=str(path)).write_pdf(output_path)
+    _mirror_mtime(src, out)
     write_line(f"Successfully converted {path} to {output_path}")
     return output_path
 
@@ -52,7 +72,9 @@ def video_to_mp3(
 ) -> str | None:
     """Extract an MP3 audio track from a video file using lazy-loaded MoviePy."""
     moviepy = importlib.import_module("moviepy")
-    output_audio_path = str(Path(path).with_suffix(".mp3"))
+    src = Path(path)
+    out = src.with_suffix(".mp3")
+    output_audio_path = str(out)
     video_clip = moviepy.VideoFileClip(str(path))
     audio_clip = video_clip.audio
     if audio_clip is None:
@@ -63,6 +85,7 @@ def video_to_mp3(
     audio_clip.write_audiofile(output_audio_path, logger=None)
     audio_clip.close()
     video_clip.close()
+    _mirror_mtime(src, out)
     write_line(f"Successfully extracted audio to {output_audio_path}")
     return output_audio_path
 
@@ -70,7 +93,7 @@ def video_to_mp3(
 def _is_stale(source_path: Path, output_path: Path) -> bool:
     return not (
         output_path.exists()
-        and source_path.stat().st_mtime <= output_path.stat().st_mtime
+        and source_path.stat().st_mtime_ns <= output_path.stat().st_mtime_ns
     )
 
 
@@ -88,10 +111,17 @@ def _convert_stale_outputs(
         if not path.is_file():
             continue
         if path.suffix == ".html":
-            if _is_stale(path, path.with_suffix(".pdf")):
-                convert_html(str(path))
-        elif _is_video_mime(path) and _is_stale(path, path.with_suffix(".mp3")):
-            convert_video(str(path))
+            output_path, converter = path.with_suffix(".pdf"), convert_html
+        elif _is_video_mime(path):
+            output_path, converter = path.with_suffix(".mp3"), convert_video
+        else:
+            continue
+        if (
+            _is_stale(path, output_path)
+            and converter(str(path)) is not None
+            and output_path.exists()
+        ):
+            _mirror_mtime(path, output_path)
 
 
 _default_html_to_pdf = html_to_pdf

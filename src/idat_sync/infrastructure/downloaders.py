@@ -45,8 +45,25 @@ if TYPE_CHECKING:
 _logger = logging.getLogger(__name__)
 
 
+def _apply_last_modified(os_path: Path, last_modified: int) -> None:
+    if last_modified <= 0:
+        return
+    try:
+        os.utime(os_path, (last_modified, last_modified))
+    except (OSError, OverflowError, ValueError) as exc:
+        _logger.warning(
+            "Failed to set modification time %s on '%s': %s",
+            last_modified,
+            os_path,
+            exc,
+        )
+
+
 async def _atomic_download(
-    target_path: Path, writer: Callable[[BinaryIO], Awaitable[None]]
+    target_path: Path,
+    writer: Callable[[BinaryIO], Awaitable[None]],
+    *,
+    last_modified: int = 0,
 ) -> None:
     os_target = windows_long_path(target_path)
     part_path = os_target.with_name(f"{os_target.name}.part")
@@ -54,6 +71,7 @@ async def _atomic_download(
         os_target.parent.mkdir(parents=True, exist_ok=True)
         with part_path.open("wb") as f:
             await writer(f)
+        _apply_last_modified(part_path, last_modified)
         part_path.replace(os_target)
     except OSError as exc:
         part_path.unlink(missing_ok=True)
@@ -85,6 +103,7 @@ class MoodleDownloader(Downloader[MoodleContent]):
             lambda f: self.moodle_client.download_file(
                 content.url, f, on_progress=on_progress
             ),
+            last_modified=content.last_modified,
         )
 
 
@@ -108,6 +127,7 @@ class SharepointDownloader(Downloader[SharepointContent]):
             lambda f: self.sharepoint_client.download_file(
                 content.file, f, on_progress=on_progress
             ),
+            last_modified=content.last_modified,
         )
 
 
@@ -132,7 +152,9 @@ class StringDownloader(Downloader[StringContent]):
         async def _write(f: BinaryIO) -> None:
             f.write(data)
 
-        await _atomic_download(content.path, _write)
+        await _atomic_download(
+            content.path, _write, last_modified=content.last_modified
+        )
 
 
 class RecordingDownloader(Downloader[RecordingContent]):
@@ -298,6 +320,7 @@ class RecordingDownloader(Downloader[RecordingContent]):
             part_dir.mkdir(parents=True, exist_ok=True)
             with yt_dlp.YoutubeDL(cast("Any", ydl_opts)) as ydl:
                 ydl.download([content.url])
+            _apply_last_modified(staged_target, content.last_modified)
             staged_target.replace(os_target)
         except DownloadError as exc:
             raise self._translate_download_error(exc) from exc

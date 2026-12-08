@@ -205,6 +205,202 @@ class TestColabPostprocess(unittest.TestCase):
             text=True,
         )
 
+    def test_html_to_pdf_and_video_to_mp3_mirror_source_mtime(self) -> None:
+        """Mirror source_path mtime onto generated .pdf and .mp3 outputs."""
+        fake_weasyprint = types.SimpleNamespace(HTML=_FakeHtml)
+        fake_moviepy = types.SimpleNamespace(
+            VideoFileClip=lambda _path: _FakeVideoClip(audio=_FakeAudioClip())
+        )
+        html_ts = 1_700_000_100
+        video_ts = 1_700_000_200
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            html_path = root / "page.html"
+            html_path.write_text("<h1>Hi</h1>", encoding="utf-8")
+            os.utime(html_path, (html_ts, html_ts))
+
+            video_path = root / "lecture.mp4"
+            video_path.write_bytes(b"video")
+            os.utime(video_path, (video_ts, video_ts))
+
+            with patch(
+                "idat_sync.colab.postprocess.importlib.import_module",
+                return_value=fake_weasyprint,
+            ):
+                pdf_out = html_to_pdf(str(html_path), write_line=lambda _m: None)
+
+            with patch(
+                "idat_sync.colab.postprocess.importlib.import_module",
+                return_value=fake_moviepy,
+            ):
+                mp3_out = video_to_mp3(str(video_path), write_line=lambda _m: None)
+
+            assert mp3_out is not None
+            assert int(Path(pdf_out).stat().st_mtime) == html_ts
+            assert int(Path(mp3_out).stat().st_mtime) == video_ts
+
+    def test_postprocess_course_folder_mirrors_mtime_and_detects_refreshed_source(
+        self,
+    ) -> None:
+        """Mirror T1, skip unchanged re-run, and regenerate on T2 source."""
+        t1 = 1_700_000_100
+        t2 = 1_700_000_200
+        html_calls: list[str] = []
+        video_calls: list[str] = []
+
+        def fake_html(path: str) -> str:
+            html_calls.append(Path(path).name)
+            out = Path(path).with_suffix(".pdf")
+            out.write_bytes(b"pdf")
+            return str(out)
+
+        def fake_video(path: str) -> str:
+            video_calls.append(Path(path).name)
+            out = Path(path).with_suffix(".mp3")
+            out.write_bytes(b"mp3")
+            return str(out)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            html_file = root / "slide.html"
+            video_file = root / "rec.mp4"
+            html_file.write_text("<p>v1</p>", encoding="utf-8")
+            video_file.write_bytes(b"v1")
+            os.utime(html_file, (t1, t1))
+            os.utime(video_file, (t1, t1))
+
+            postprocess_course_folder(
+                root,
+                html_to_pdf=fake_html,
+                video_to_mp3=fake_video,
+                get_share_link=lambda p: p,
+                write_line=lambda _m: None,
+            )
+            assert html_calls == ["slide.html"]
+            assert video_calls == ["rec.mp4"]
+            assert int((root / "slide.pdf").stat().st_mtime) == t1
+            assert int((root / "rec.mp3").stat().st_mtime) == t1
+
+            postprocess_course_folder(
+                root,
+                html_to_pdf=fake_html,
+                video_to_mp3=fake_video,
+                get_share_link=lambda p: p,
+                write_line=lambda _m: None,
+            )
+            assert len(html_calls) == 1
+            assert len(video_calls) == 1
+
+            os.utime(html_file, (t2, t2))
+            os.utime(video_file, (t2, t2))
+            postprocess_course_folder(
+                root,
+                html_to_pdf=fake_html,
+                video_to_mp3=fake_video,
+                get_share_link=lambda p: p,
+                write_line=lambda _m: None,
+            )
+            assert html_calls == ["slide.html", "slide.html"]
+            assert video_calls == ["rec.mp4", "rec.mp4"]
+            assert int((root / "slide.pdf").stat().st_mtime) == t2
+            assert int((root / "rec.mp3").stat().st_mtime) == t2
+
+    def test_postprocess_warns_and_keeps_output_when_utime_fails(self) -> None:
+        """Log a warning and keep output when mirroring mtime raises."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            html_path = root / "doc.html"
+            video_path = root / "vid.mp4"
+            html_path.write_text("<p>hi</p>", encoding="utf-8")
+            video_path.write_bytes(b"v")
+
+            for exc in (OSError("FUSE"), OverflowError("range"), ValueError("bad")):
+                with (
+                    patch(
+                        "idat_sync.colab.postprocess.os.utime",
+                        side_effect=exc,
+                    ),
+                    patch(
+                        "idat_sync.colab.postprocess.importlib.import_module",
+                        return_value=types.SimpleNamespace(HTML=_FakeHtml),
+                    ),
+                    self.assertLogs(
+                        "idat_sync.colab.postprocess", level="WARNING"
+                    ) as logs,
+                ):
+                    pdf_out = html_to_pdf(str(html_path), write_line=lambda _m: None)
+                assert Path(pdf_out).is_file()
+                assert logs.output
+
+            with (
+                patch(
+                    "idat_sync.colab.postprocess.os.utime",
+                    side_effect=OSError("utime failed"),
+                ),
+                patch(
+                    "idat_sync.colab.postprocess.importlib.import_module",
+                    return_value=types.SimpleNamespace(
+                        VideoFileClip=lambda _p: _FakeVideoClip(audio=_FakeAudioClip())
+                    ),
+                ),
+                self.assertLogs("idat_sync.colab.postprocess", level="WARNING") as logs,
+            ):
+                mp3_out = video_to_mp3(str(video_path), write_line=lambda _m: None)
+            assert mp3_out is not None
+            assert Path(mp3_out).is_file()
+            assert logs.output
+
+            html_path.write_text("<p>v2</p>", encoding="utf-8")
+            future_mtime = (root / "doc.pdf").stat().st_mtime + 100
+            os.utime(html_path, (future_mtime, future_mtime))
+
+            def fake_html(path: str) -> str:
+                out = Path(path).with_suffix(".pdf")
+                out.write_bytes(b"pdf-v2")
+                return str(out)
+
+            with (
+                patch(
+                    "idat_sync.colab.postprocess.os.utime",
+                    side_effect=OSError("utime failed"),
+                ),
+                self.assertLogs("idat_sync.colab.postprocess", level="WARNING") as logs,
+            ):
+                postprocess_course_folder(
+                    root,
+                    html_to_pdf=fake_html,
+                    video_to_mp3=lambda _p: None,
+                    get_share_link=lambda p: p,
+                    write_line=lambda _m: None,
+                )
+            assert (root / "doc.pdf").read_bytes() == b"pdf-v2"
+            assert logs.output
+
+    def test_postprocess_does_not_stamp_stale_mp3_when_video_has_no_audio(
+        self,
+    ) -> None:
+        """Leave pre-existing stale .mp3 mtime untouched if converter returns None."""
+        old_mp3_ts = 1_700_000_100
+        new_video_ts = 1_700_000_200
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            video_path = root / "silent.mp4"
+            mp3_path = root / "silent.mp3"
+            video_path.write_bytes(b"video")
+            mp3_path.write_bytes(b"old-mp3")
+            os.utime(mp3_path, (old_mp3_ts, old_mp3_ts))
+            os.utime(video_path, (new_video_ts, new_video_ts))
+
+            postprocess_course_folder(
+                root,
+                video_to_mp3=lambda _p: None,
+                get_share_link=lambda p: p,
+                write_line=lambda _m: None,
+            )
+
+            assert int(mp3_path.stat().st_mtime) == old_mp3_ts
+
 
 class _StubWidget:
     def __init__(

@@ -2827,6 +2827,261 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                     )
                 ]
 
+    @staticmethod
+    def _write_bytes_side_effect(payload: bytes):
+        def _side_effect(_target, f, on_progress=None):
+            del on_progress
+            f.write(payload)
+
+        return _side_effect
+
+    @staticmethod
+    def _make_fake_ydl(payload: bytes, captured_opts: dict[str, object] | None = None):
+        def _make_ydl(opts):
+            if captured_opts is not None:
+                captured_opts.update(opts)
+            mock_ydl = MagicMock()
+            mock_ydl.__enter__.return_value = mock_ydl
+            mock_ydl.download.side_effect = lambda _urls: Path(
+                opts["outtmpl"]
+            ).write_bytes(payload)
+            return mock_ydl
+
+        return _make_ydl
+
+    async def test_atomic_downloaders_stamp_part_file_and_classify_synced(self):  # pylint: disable=too-many-locals
+        """Stamp positive past/future last_modified on .part files before replace."""
+        past_ts = 1_700_000_123
+        future_ts = 2_100_000_456
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            moodle_target = root / "moodle.pdf"
+            sp_target = root / "sp.docx"
+            str_target = root / "note.html"
+
+            mock_moodle = MagicMock(spec=MoodleClient)
+            mock_moodle.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"moodle-bytes")
+            )
+            mock_sp = MagicMock(spec=SharepointClient)
+            mock_sp.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"sp-bytes")
+            )
+
+            cases = [
+                (
+                    MoodleDownloader(mock_moodle),
+                    MoodleContent(moodle_target, past_ts, "https://moodle/a.pdf"),
+                    past_ts,
+                    b"moodle-bytes",
+                ),
+                (
+                    SharepointDownloader(mock_sp),
+                    SharepointContent(sp_target, future_ts, MagicMock()),
+                    future_ts,
+                    b"sp-bytes",
+                ),
+                (
+                    StringDownloader(),
+                    StringContent(str_target, past_ts, "<p>hi</p>"),
+                    past_ts,
+                    b"<p>hi</p>",
+                ),
+            ]
+
+            with patch(
+                "idat_sync.infrastructure.downloaders.os.utime", wraps=os.utime
+            ) as utime_spy:
+                for downloader, content, expected_ts, expected_bytes in cases:
+                    await downloader.download(content)
+                    assert content.path.read_bytes() == expected_bytes
+                    assert int(content.path.stat().st_mtime) == expected_ts
+
+            assert utime_spy.call_count == 3
+            for call, (_, _, expected_ts, _) in zip(
+                utime_spy.call_args_list, cases, strict=True
+            ):
+                stamped_path, stamped_times = call.args
+                assert str(stamped_path).endswith(".part")
+                assert stamped_times == (expected_ts, expected_ts)
+
+            mtimes = LocalFileSystemAdapter().scan_mtimes(root)
+            for _, content, _, _ in cases:
+                assert classify_content(content, mtimes) is ContentSyncState.SYNCED
+
+    async def test_atomic_downloaders_skip_utime_for_non_positive_timestamps(self):
+        """Skip os.utime when last_modified <= 0 across atomic downloaders."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            mock_moodle = MagicMock(spec=MoodleClient)
+            mock_moodle.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"m")
+            )
+            mock_sp = MagicMock(spec=SharepointClient)
+            mock_sp.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"s")
+            )
+            items = [
+                (MoodleDownloader(mock_moodle), MoodleContent(root / "m.bin", 0, "u")),
+                (
+                    SharepointDownloader(mock_sp),
+                    SharepointContent(root / "s.bin", -1, MagicMock()),
+                ),
+                (StringDownloader(), StringContent(root / "info.html", 0, "hi")),
+            ]
+
+            with patch("idat_sync.infrastructure.downloaders.os.utime") as utime_mock:
+                for downloader, content in items:
+                    await downloader.download(content)
+                    assert content.path.exists()
+
+            utime_mock.assert_not_called()
+
+    async def test_atomic_downloaders_warn_and_keep_file_on_utime_error(self):
+        """Log a warning and keep downloaded bytes if os.utime fails."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            mock_moodle = MagicMock(spec=MoodleClient)
+            mock_moodle.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"m-ok")
+            )
+            mock_sp = MagicMock(spec=SharepointClient)
+            mock_sp.download_file = AsyncMock(
+                side_effect=self._write_bytes_side_effect(b"s-ok")
+            )
+            cases = [
+                (
+                    MoodleDownloader(mock_moodle),
+                    MoodleContent(root / "m.bin", 1_700_000_000, "u"),
+                    b"m-ok",
+                    OSError("FUSE utime unsupported"),
+                ),
+                (
+                    SharepointDownloader(mock_sp),
+                    SharepointContent(root / "s.bin", 1_700_000_000, MagicMock()),
+                    b"s-ok",
+                    OverflowError("timestamp out of range"),
+                ),
+                (
+                    StringDownloader(),
+                    StringContent(root / "str.html", 1_700_000_000, "ok"),
+                    b"ok",
+                    ValueError("invalid timestamp"),
+                ),
+            ]
+            for downloader, content, expected_bytes, exc in cases:
+                with (
+                    patch(
+                        "idat_sync.infrastructure.downloaders.os.utime",
+                        side_effect=exc,
+                    ),
+                    self.assertLogs(
+                        "idat_sync.infrastructure.downloaders", level="WARNING"
+                    ) as logs,
+                ):
+                    await downloader.download(content)
+                assert content.path.read_bytes() == expected_bytes
+                assert logs.output
+
+    async def test_recording_downloader_stamps_staged_file_and_keeps_updatetime_false(
+        self,
+    ):
+        """Stamp RecordingContent.last_modified onto staged_target before replace."""
+        remote_ts = 1_700_123_456
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            target = root / "lecture.mp4"
+            rec = RecordingContent(
+                target,
+                remote_ts,
+                "https://contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx?id=1",
+            )
+            dl = RecordingDownloader(
+                [],
+                "contoso.sharepoint.com",
+                "contoso-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
+            )
+            captured_opts: dict[str, object] = {}
+
+            with (
+                patch(
+                    "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                    side_effect=self._make_fake_ydl(b"mp4-bytes", captured_opts),
+                ),
+                patch(
+                    "idat_sync.infrastructure.downloaders.os.utime", wraps=os.utime
+                ) as utime_spy,
+            ):
+                await dl.download(rec)
+
+            assert captured_opts["updatetime"] is False
+            assert target.read_bytes() == b"mp4-bytes"
+            assert int(target.stat().st_mtime) == remote_ts
+            utime_spy.assert_called_once()
+            assert ".part" in str(utime_spy.call_args.args[0])
+            assert utime_spy.call_args.args[1] == (remote_ts, remote_ts)
+            mtimes = LocalFileSystemAdapter().scan_mtimes(root)
+            assert classify_content(rec, mtimes) is ContentSyncState.SYNCED
+
+    async def test_recording_downloader_skips_utime_and_warns_on_error(
+        self,
+    ):
+        """Skip os.utime for <= 0 timestamps and warn without failing on utime error."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            dl = RecordingDownloader(
+                [],
+                "contoso.sharepoint.com",
+                "contoso-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
+            )
+
+            zero_rec = RecordingContent(
+                root / "zero.mp4",
+                0,
+                "https://contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx?id=2",
+            )
+            with (
+                patch(
+                    "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                    side_effect=self._make_fake_ydl(b"rec-bytes"),
+                ),
+                patch("idat_sync.infrastructure.downloaders.os.utime") as utime_mock,
+            ):
+                await dl.download(zero_rec)
+            utime_mock.assert_not_called()
+            assert zero_rec.path.read_bytes() == b"rec-bytes"
+
+            for idx, exc in enumerate(
+                (
+                    OSError("utime failed"),
+                    OverflowError("too big"),
+                    ValueError("bad ts"),
+                )
+            ):
+                err_rec = RecordingContent(
+                    root / f"err_{idx}.mp4",
+                    1_700_000_500,
+                    "https://contoso.sharepoint.com/sites/Alg/_layouts/15/stream.aspx?id=3",
+                )
+                with (
+                    patch(
+                        "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                        side_effect=self._make_fake_ydl(b"rec-bytes"),
+                    ),
+                    patch(
+                        "idat_sync.infrastructure.downloaders.os.utime",
+                        side_effect=exc,
+                    ),
+                    self.assertLogs(
+                        "idat_sync.infrastructure.downloaders", level="WARNING"
+                    ) as logs,
+                ):
+                    await dl.download(err_rec)
+                assert err_rec.path.read_bytes() == b"rec-bytes"
+                assert logs.output
+
 
 class TestPathDisambiguator(unittest.TestCase):
     """Tests for streaming case-insensitive path disambiguation."""
