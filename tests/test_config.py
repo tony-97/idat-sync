@@ -41,6 +41,9 @@ class TestSyncConfig(unittest.TestCase):
         assert cfg.recordings_folder_name == "Grabaciones"
         assert cfg.week_folder_prefix == "Semana"
         assert cfg.timezone == "America/Lima"
+        assert cfg.recording_concurrent_fragments == 4
+        assert isinstance(cfg.recording_concurrent_fragments, int)
+        assert not isinstance(cfg.recording_concurrent_fragments, bool)
 
         with self.assertRaises(FrozenInstanceError):
             cfg.request_delay = 10.0  # type: ignore[misc]
@@ -102,6 +105,22 @@ class TestSyncConfig(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "timezone"),
             ):
                 SyncConfig(timezone=bad_tz)  # type: ignore[arg-type]
+
+    def test_accepts_uncapped_positive_recording_concurrent_fragments(self):
+        """Accept integer recording_concurrent_fragments >= 1 without an upper cap."""
+        for count in [1, 4, 16]:
+            with self.subTest(count=count):
+                cfg = SyncConfig(recording_concurrent_fragments=count)
+                assert cfg.recording_concurrent_fragments == count
+
+    def test_rejects_invalid_recording_concurrent_fragments(self):
+        """Reject non-integer, boolean, or non-positive fragment counts."""
+        for bad_count in [0, -1, True, False, 2.5, "2.5", "", "abc"]:
+            with (
+                self.subTest(bad_count=bad_count),
+                self.assertRaisesRegex(ValueError, "recording_concurrent_fragments"),
+            ):
+                SyncConfig(recording_concurrent_fragments=bad_count)  # type: ignore[arg-type]
 
 
 class TestLoadConfig(unittest.TestCase):
@@ -222,6 +241,14 @@ class TestLoadConfig(unittest.TestCase):
             '{"semester_start": "2026-W11-1"}',
             '{"semester_start": "2026-3-5"}',
             '{"semester_start": 20260316}',
+            '{"recording_concurrent_fragments": 0}',
+            '{"recording_concurrent_fragments": -1}',
+            '{"recording_concurrent_fragments": true}',
+            '{"recording_concurrent_fragments": false}',
+            '{"recording_concurrent_fragments": 2.5}',
+            '{"recording_concurrent_fragments": "2.5"}',
+            '{"recording_concurrent_fragments": ""}',
+            '{"recording_concurrent_fragments": "abc"}',
         ]
         with tempfile.TemporaryDirectory() as tmpdir:
             for idx, payload in enumerate(bad_payloads):
@@ -259,6 +286,19 @@ class TestLoadConfig(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "YYYY-MM-DD"),
                 ):
                     load_config()
+                for bad_env in ["0", "-1", "2.5", "", "abc"]:
+                    with (
+                        self.subTest(bad_env=bad_env),
+                        patch.dict(
+                            os.environ,
+                            {"IDAT_SYNC_RECORDING_CONCURRENT_FRAGMENTS": bad_env},
+                            clear=True,
+                        ),
+                        self.assertRaisesRegex(
+                            ValueError, "recording_concurrent_fragments"
+                        ),
+                    ):
+                        load_config()
             finally:
                 os.chdir(old_cwd)
 
@@ -282,6 +322,33 @@ class TestLoadConfig(unittest.TestCase):
                     assert load_config() == SyncConfig()
             finally:
                 os.chdir(old_cwd)
+
+    def test_recording_concurrent_fragments_precedence_and_whitespace(self):
+        """Prefer IDAT_SYNC_RECORDING_CONCURRENT_FRAGMENTS over JSON over 4."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root_dir = Path(tmpdir)
+            (root_dir / "config.json").write_text(
+                json.dumps({"recording_concurrent_fragments": 6}),
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                cfg_json = load_config(root_dir)
+            with patch.dict(
+                os.environ,
+                {"IDAT_SYNC_RECORDING_CONCURRENT_FRAGMENTS": "8"},
+                clear=True,
+            ):
+                cfg_env = load_config(root_dir)
+            with patch.dict(
+                os.environ,
+                {"IDAT_SYNC_RECORDING_CONCURRENT_FRAGMENTS": " 6 "},
+                clear=True,
+            ):
+                cfg_trimmed = load_config(root_dir)
+
+        assert cfg_json.recording_concurrent_fragments == 6
+        assert cfg_env.recording_concurrent_fragments == 8
+        assert cfg_trimmed.recording_concurrent_fragments == 6
 
 
 if __name__ == "__main__":

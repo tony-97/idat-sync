@@ -91,6 +91,12 @@ def _normalize_timezone(value: str, field_name: str) -> str:
     return cleaned
 
 
+def _normalize_positive_int(value: object, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{field_name} must be an integer >= 1: {value!r}")
+    return value
+
+
 @dataclass(frozen=True)
 class SyncConfig:  # pylint: disable=too-many-instance-attributes
     """Validated runtime configuration for course synchronization."""
@@ -110,6 +116,7 @@ class SyncConfig:  # pylint: disable=too-many-instance-attributes
     recordings_folder_name: str = "Grabaciones"
     week_folder_prefix: str = "Semana"
     timezone: str = "America/Lima"
+    recording_concurrent_fragments: int = 4
 
     def __post_init__(self) -> None:
         """Validate and normalize all configuration fields."""
@@ -182,6 +189,14 @@ class SyncConfig:  # pylint: disable=too-many-instance-attributes
         object.__setattr__(
             self, "timezone", _normalize_timezone(self.timezone, "timezone")
         )
+        object.__setattr__(
+            self,
+            "recording_concurrent_fragments",
+            _normalize_positive_int(
+                self.recording_concurrent_fragments,
+                "recording_concurrent_fragments",
+            ),
+        )
 
 
 def _coerce_semester_start(value: object) -> date:
@@ -207,11 +222,27 @@ def _coerce_request_delay(value: object) -> float:
     raise ValueError(f"request_delay must be numeric: {value!r}")
 
 
+def _coerce_int(value: object, field_name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(  # noqa: TRY004
+            f"{field_name} must be an integer >= 1, not bool: {value!r}"
+        )
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if re.fullmatch(r"[+-]?\d+", cleaned):
+            return int(cleaned)
+    raise ValueError(f"{field_name} must be an integer >= 1: {value!r}")
+
+
 def _coerce_field(name: str, value: object) -> object:
     if name == "semester_start":
         return _coerce_semester_start(value)
     if name == "request_delay":
         return _coerce_request_delay(value)
+    if name == "recording_concurrent_fragments":
+        return _coerce_int(value, name)
     return value
 
 

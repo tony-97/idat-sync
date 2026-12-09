@@ -168,12 +168,24 @@ class RecordingDownloader(Downloader[RecordingContent]):
         sharepoint_host: str,
         sharepoint_personal_host: str,
         rate_limiter: AsyncRateLimiter,
+        *,
+        concurrent_fragments: int = 4,
     ) -> None:
         """Initialize the recording downloader with cookies, hosts, and limiter."""
+        if (
+            isinstance(concurrent_fragments, bool)
+            or not isinstance(concurrent_fragments, int)
+            or concurrent_fragments < 1
+        ):
+            raise ValueError(
+                "concurrent_fragments must be an integer >= 1: "
+                f"{concurrent_fragments!r}"
+            )
         self.cookies = self.netscape_cookies_format(cookies)
         self.sharepoint_host = sharepoint_host.lower()
         self.sharepoint_personal_host = sharepoint_personal_host.lower()
         self.rate_limiter = rate_limiter
+        self.concurrent_fragments = concurrent_fragments
 
     def can_handle(self, content: RecordingContent) -> bool:
         """Return whether ``content`` points to a configured SharePoint host."""
@@ -256,6 +268,18 @@ class RecordingDownloader(Downloader[RecordingContent]):
         return _progress_hook
 
     @staticmethod
+    def _make_retry_sleep(
+        cancel_event: threading.Event,
+    ) -> Callable[[int], float]:
+        def _retry_sleep(n: int) -> float:
+            delay = min(2**n, 16)
+            if cancel_event.wait(delay):
+                raise DownloadCancelled("Download cancelled")
+            return 0.0
+
+        return _retry_sleep
+
+    @staticmethod
     def _translate_download_error(
         exc: DownloadError,
     ) -> CredentialsExpiredError | RemoteServiceError:
@@ -301,6 +325,13 @@ class RecordingDownloader(Downloader[RecordingContent]):
             "format_sort": ["proto:dash"],
             "postprocessors": [{"key": "FFmpegMetadata"}],
             "format": "bestvideo+bestaudio/bestvideo",
+            "concurrent_fragment_downloads": self.concurrent_fragments,
+            "retries": 5,
+            "fragment_retries": 5,
+            "skip_unavailable_fragments": True,
+            "retry_sleep_functions": dict.fromkeys(
+                ("http", "fragment"), self._make_retry_sleep(cancel_event)
+            ),
             "outtmpl": (
                 str(staged_target)
                 if platform.system() == "Windows"

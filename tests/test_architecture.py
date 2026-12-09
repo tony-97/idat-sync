@@ -207,6 +207,19 @@ class TestArchitectureBoundaries(unittest.TestCase):
             f"Forbidden driving-adapter imports in bootstrap.py: {violations}"
         )
 
+    def test_downloaders_never_imports_time(self):
+        """Ensure infrastructure/downloaders.py never imports time."""
+        src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"
+        downloaders_path = src_root / "infrastructure" / "downloaders.py"
+        violations = [
+            f"infrastructure/downloaders.py:{lineno} imports {name}"
+            for lineno, name in iter_module_imports(downloaders_path)
+            if matches_prefix(name, ("time",))
+        ]
+        assert violations == [], (
+            f"Forbidden time import in downloaders.py: {violations}"
+        )
+
     def test_webview_isolated_to_app_and_sharepoint_auth(self):
         """Ensure webview is confined to ui/app.py, ui/platform.py, sharepoint_auth."""
         src_root = Path(__file__).resolve().parent.parent / "src" / "idat_sync"

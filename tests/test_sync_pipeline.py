@@ -937,6 +937,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
             recordings_folder_name="Videos",
             week_folder_prefix="Week",
             timezone="America/Bogota",
+            recording_concurrent_fragments=8,
         )
         credentials = {
             "token": "tok123",
@@ -1014,6 +1015,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
         assert rec_dl.sharepoint_host == "contoso.sharepoint.com"
         assert rec_dl.sharepoint_personal_host == "contoso-my.sharepoint.com"
         assert rec_dl.rate_limiter is sp_adapter.sp_client.rate_limiter
+        assert rec_dl.concurrent_fragments == 8
 
         with patch.object(
             sp_adapter.sp_client._transport,  # noqa: SLF001  # pylint: disable=protected-access
@@ -2728,6 +2730,187 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 await asyncio.sleep(0)
                 assert progress_ticks == [(128, None)]
                 release.set()
+
+    def test_recording_downloader_rejects_invalid_and_positional_concurrent_fragments(
+        self,
+    ):
+        """Require keyword-only integer concurrent_fragments >= 1."""
+        with self.assertRaises(TypeError):
+            RecordingDownloader(  # type: ignore[misc]  # pylint: disable=too-many-function-args
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
+                6,
+            )
+        for bad_count in [0, -2, True, 1.5]:
+            with (
+                self.subTest(bad_count=bad_count),
+                self.assertRaises(ValueError),
+            ):
+                RecordingDownloader(
+                    [],
+                    "idat628.sharepoint.com",
+                    "idat628-my.sharepoint.com",
+                    AsyncRateLimiter(0.0),
+                    concurrent_fragments=bad_count,  # type: ignore[arg-type]
+                )
+
+    async def test_recording_downloader_configures_concurrent_fragments_and_retries(
+        self,
+    ):
+        """Configure yt-dlp fragment concurrency, retries, and DASH format opts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            rec = RecordingContent(
+                root / "lecture.mp4",
+                1700000000,
+                "https://idat628-my.sharepoint.com/:v:/r/video.mp4",
+            )
+            for count, expected in [(None, 4), (6, 6)]:
+                kwargs: dict[str, object] = (
+                    {} if count is None else {"concurrent_fragments": count}
+                )
+                dl = RecordingDownloader(
+                    [],
+                    "idat628.sharepoint.com",
+                    "idat628-my.sharepoint.com",
+                    AsyncRateLimiter(0.0),
+                    **kwargs,  # type: ignore[arg-type]
+                )
+                captured_opts: dict[str, object] = {}
+                with patch(
+                    "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                    side_effect=self._make_fake_ydl(b"mp4-bytes", captured_opts),
+                ):
+                    await dl.download(rec)
+
+                assert dl.concurrent_fragments == expected
+                assert captured_opts["concurrent_fragment_downloads"] == expected
+                assert captured_opts["retries"] == 5
+                assert captured_opts["fragment_retries"] == 5
+                assert captured_opts["skip_unavailable_fragments"] is True
+                assert captured_opts["format"] == "bestvideo+bestaudio/bestvideo"
+                assert captured_opts["format_sort"] == ["proto:dash"]
+                assert captured_opts["updatetime"] is False
+                assert captured_opts["overwrites"] is True
+                assert "socket_timeout" not in captured_opts
+                retry_sleeps = captured_opts["retry_sleep_functions"]
+                assert callable(retry_sleeps["http"])
+                assert callable(retry_sleeps["fragment"])
+
+    async def test_recording_downloader_retry_sleep_backoff_and_cancellation(self):  # pylint: disable=too-many-locals
+        """Wait 1, 2, 4, 8, 16, 16s on cancel_event and abort on cancellation."""
+        wait_calls: list[float | None] = []
+        real_event_cls = threading.Event
+
+        class SpyEvent(real_event_cls):
+            """Spy threading.Event recording wait timeouts."""
+
+            def wait(self, timeout: float | None = None) -> bool:
+                wait_calls.append(timeout)
+                return self.is_set()
+
+        started = threading.Event()
+        release = threading.Event()
+        captured_opts: dict[str, object] = {}
+
+        def fake_download(_urls):
+            started.set()
+            release.wait(timeout=2.0)
+
+        def fake_ydl_factory(opts):
+            captured_opts.update(opts)
+            ctx = MagicMock()
+            ctx.__enter__.return_value.download.side_effect = fake_download
+            return ctx
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rec = RecordingContent(
+                Path(tmpdir) / "Semana 1" / "video.mp4",
+                1700000000,
+                "https://idat628-my.sharepoint.com/:v:/r/video.mp4",
+            )
+            dl = RecordingDownloader(
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
+            )
+            with (
+                patch(
+                    "idat_sync.infrastructure.downloaders.threading.Event",
+                    SpyEvent,
+                ),
+                patch(
+                    "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                    side_effect=fake_ydl_factory,
+                ),
+            ):
+                task = asyncio.create_task(dl.download(rec))
+                try:
+                    await asyncio.to_thread(started.wait, 2.0)
+
+                    retry_sleeps = captured_opts["retry_sleep_functions"]
+                    assert isinstance(retry_sleeps, dict)
+                    for key in ("http", "fragment"):
+                        wait_calls.clear()
+                        results = [retry_sleeps[key](n=n) for n in range(6)]
+                        assert results == [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                        assert wait_calls == [1, 2, 4, 8, 16, 16]
+
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
+                    for key in ("http", "fragment"):
+                        with self.assertRaises(DownloadCancelled):
+                            retry_sleeps[key](n=0)
+                finally:
+                    release.set()
+
+    async def test_recording_downloader_retry_sleep_wakes_on_cancel(self):
+        """Wake a blocked retry_sleep immediately and raise DownloadCancelled."""
+        sleeping = threading.Event()
+        raised: list[BaseException] = []
+
+        def fake_ydl_factory(opts):
+            def fake_download(_urls):
+                sleeping.set()
+                try:
+                    opts["retry_sleep_functions"]["http"](n=4)
+                except DownloadCancelled as exc:
+                    raised.append(exc)
+                    raise
+
+            ctx = MagicMock()
+            ctx.__enter__.return_value.download.side_effect = fake_download
+            return ctx
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rec = RecordingContent(
+                Path(tmpdir) / "Semana 1" / "video.mp4",
+                1700000000,
+                "https://idat628-my.sharepoint.com/:v:/r/video.mp4",
+            )
+            dl = RecordingDownloader(
+                [],
+                "idat628.sharepoint.com",
+                "idat628-my.sharepoint.com",
+                AsyncRateLimiter(0.0),
+            )
+            with patch(
+                "idat_sync.infrastructure.downloaders.yt_dlp.YoutubeDL",
+                side_effect=fake_ydl_factory,
+            ):
+                task = asyncio.create_task(dl.download(rec))
+                await asyncio.to_thread(sleeping.wait, 2.0)
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=2.0)
+
+        assert len(raised) == 1
+        assert isinstance(raised[0], DownloadCancelled)
 
     def test_recording_downloader_can_handle_dual_hosts(self):
         """Match exact personal and site hosts for /:v: and /stream.aspx URLs."""

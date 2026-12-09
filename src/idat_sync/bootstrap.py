@@ -100,6 +100,7 @@ async def create_sync_service(
                 sharepoint_host=config.sharepoint_host,
                 sharepoint_personal_host=config.sharepoint_personal_host,
                 rate_limiter=sharepoint_limiter,
+                concurrent_fragments=config.recording_concurrent_fragments,
             ),
         ],
     ]
