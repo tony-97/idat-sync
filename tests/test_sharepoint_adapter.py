@@ -612,6 +612,88 @@ class TestSharepointAdapter(unittest.IsolatedAsyncioTestCase):  # pylint: disabl
             "app_teams_679865.mp4",
         ]
 
+    async def test_fetch_recordings_includes_untagged_files_in_dedicated_course_site(
+        self,
+    ):
+        """Include untagged files in /sites/ Recordings while filtering /personal/."""
+        course = Course(
+            id=46821,
+            name="IV.01.2026-III DESARROLLO DE LOS COMPONENTES DEL NEGOCIO",
+            category="IV.01.2026-III",
+            section_code="679865",
+        )
+        created_dt = datetime(2026, 10, 24, 19, 31, 20, tzinfo=UTC)
+        site_url = (
+            "https://idat628.sharepoint.com/sites/"
+            "0281.5680.13802.2026-III-4C001-DSFB.26.00008"
+        )
+        self.mock_client.search_for_recordings.return_value = (
+            self._create_mock_search_rows(
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                        "[SEC:679865|COD:4C001-DSFB.26.00008|GRP:IV.01.2026-III]"
+                    ),
+                    "ParentLink": (
+                        f"{site_url}/Documentos%20compartidos/General/Recordings"
+                    ),
+                    "SiteName": site_url,
+                },
+                {
+                    "Title": (
+                        "DESARROLLO DE LOS COMPONENTES DEL NEGOCIO [IV.01.2026-III] "
+                        "[SEC:679865|COD:4C001-DSFB.26.00008|GRP:IV.01.2026-III]"
+                    ),
+                    "ParentLink": (
+                        "https://idat628-my.sharepoint.com/personal/app_teams/"
+                        "Documents/Grabaciones"
+                    ),
+                    "SiteName": "https://idat628-my.sharepoint.com/personal/app_teams",
+                },
+            )
+        )
+        obs_item = self._create_mock_item(
+            name="2026-10-24 10-24-31.mp4",
+            relative_url=(
+                "/sites/0281.5680.13802.2026-III-4C001-DSFB.26.00008/"
+                "Documentos compartidos/General/Recordings/2026-10-24 10-24-31.mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        non_recording_folder_item = self._create_mock_item(
+            name="guide.mp4",
+            relative_url=(
+                "/sites/0281.5680.13802.2026-III-4C001-DSFB.26.00008/"
+                "Documentos compartidos/General/Materiales/guide.mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        personal_untagged_item = self._create_mock_item(
+            name="2026-10-24 10-24-31.mp4",
+            relative_url=(
+                "/personal/app_teams/Documents/Grabaciones/2026-10-24 10-24-31.mp4"
+            ),
+            time_created=created_dt,
+            time_last_modified=created_dt,
+        )
+        self.mock_client.fetch_document_library_items.side_effect = [
+            [obs_item, non_recording_folder_item],
+            [personal_untagged_item],
+        ]
+
+        recordings = await self.adapter.fetch_recordings(course)
+
+        assert recordings == [
+            RecordingContent(
+                Path("Semana 57") / "2026-10-24 10-24-31.mp4",
+                int(created_dt.timestamp()),
+                f"{site_url}/_layouts/15/stream.aspx?id="
+                + quote(obs_item.file.server_relative_url, safe=""),
+            )
+        ]
+
     async def test_fetch_recordings_matches_titles_with_sharepoint_stripped_colon(self):
         """Match filenames where SharePoint stripped ':' from the course title."""
         course = Course(

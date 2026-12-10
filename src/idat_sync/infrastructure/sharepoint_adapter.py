@@ -235,10 +235,11 @@ class SharepointApiAdapter:
 
         def is_course_recording(item: ListItem) -> bool:
             decoded_path = urllib.parse.unquote(item.file.server_relative_url or "")
-            return (
-                pathlib.PurePosixPath(decoded_path).parent.name.lower()
-                in self._recording_folder_names
-                and self._matches_course(course, decoded_path)
+            return pathlib.PurePosixPath(
+                decoded_path
+            ).parent.name.lower() in self._recording_folder_names and (
+                not decoded_path.lower().startswith("/personal/")
+                or self._matches_course(course, decoded_path)
             )
 
         recordings: list[RecordingContent] = []
