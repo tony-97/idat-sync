@@ -86,8 +86,8 @@ export const AuthOnboarding: Component = () => {
   };
 
   return (
-    <div class="flex-1 grid place-items-center p-6 text-center relative">
-      <div class="absolute top-3.5 right-3.5 flex gap-1.5">
+    <div class="flex-1 min-h-0 overflow-y-auto flex flex-col px-6 pt-3.5 pb-8 text-center">
+      <div class="flex justify-end gap-1.5 shrink-0">
         <LocaleToggle />
         <Button size="icon" title={t("theme.toggle")} onClick={toggleTheme}>
           <Icon name="moon" />
@@ -104,6 +104,7 @@ export const AuthOnboarding: Component = () => {
         </Show>
       </div>
 
+      <div class="w-full flex flex-col items-center pt-4 pb-6 desk:my-auto desk:py-6">
       <Show when={appState.view === "login"}>
         <Show
           when={!appState.mfa_open}
@@ -262,6 +263,7 @@ export const AuthOnboarding: Component = () => {
           />
         </Show>
       </Show>
+      </div>
     </div>
   );
 };
