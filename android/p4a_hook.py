@@ -165,8 +165,7 @@ def is_allowed_desktop_asset(dest_path: str, *, target_arch: str = "x64") -> boo
     norm = dest_path.replace("\\", "/")
     if norm.endswith("pywebview-android.jar"):
         return False
-    if "webview/lib/runtimes/win-" in norm:
-        return f"webview/lib/runtimes/win-{target_arch}/" in norm
+    # Keep all win-* WebView2 runtimes: edgechromium.py checks all three at import.
     if "WebBrowserInterop." in norm and norm.endswith(".dll"):
         return norm.endswith(f"WebBrowserInterop.{target_arch}.dll")
     return True

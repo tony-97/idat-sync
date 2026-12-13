@@ -8,6 +8,7 @@ import importlib
 import importlib.machinery
 import importlib.util
 import io
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -15,6 +16,7 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from android import p4a_hook
 
@@ -637,6 +639,36 @@ class TestLiveDependencyContract(unittest.TestCase):
         ]
         assert disallowed == []
 
+    def test_desktop_asset_filter_keeps_pywebview_edgechromium_assets(self) -> None:
+        """Filtered webview/lib resolves every asset edgechromium.py requests."""
+        webview_util = importlib.import_module("webview.util")
+        assert webview_util.__file__ is not None
+        src_lib = Path(webview_util.__file__).parent / "lib"
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_root = Path(tmp) / "webview"
+            dst_lib = dst_root / "lib"
+            for src_file in src_lib.rglob("*"):
+                if not src_file.is_file():
+                    continue
+                rel = src_file.relative_to(src_lib).as_posix()
+                if not p4a_hook.is_allowed_desktop_asset(
+                    f"webview/lib/{rel}", target_arch="x64"
+                ):
+                    continue
+                out_file = dst_lib / rel
+                out_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, out_file)
+
+            with mock.patch.object(webview_util, "__file__", str(dst_root / "util.py")):
+                for asset in (
+                    "Microsoft.Web.WebView2.Core.dll",
+                    "Microsoft.Web.WebView2.WinForms.dll",
+                    "win-arm64",
+                    "win-x64",
+                    "win-x86",
+                ):
+                    assert Path(webview_util.interop_dll_path(asset)).exists()
+
 
 class TestFFmpegLocalRecipe(unittest.TestCase):
     """Verify local p4a ffmpeg recipe restores --disable-everything."""
@@ -670,21 +702,18 @@ class TestSharedDesktopPruning(unittest.TestCase):
         assert not p4a_hook.is_allowed_module("yt_dlp.extractor.tiktok")
 
     def test_is_allowed_desktop_asset_drops_android_and_foreign_arch(self) -> None:
-        """Drop pywebview-android.jar and non-target WebView2 runtime arches."""
+        """Drop android jar and foreign WebBrowserInterop; keep win-* runtimes."""
         assert not p4a_hook.is_allowed_desktop_asset(
             "webview/lib/pywebview-android.jar", target_arch="x64"
         )
         assert not p4a_hook.is_allowed_desktop_asset(
-            "webview/lib/runtimes/win-arm64/native/WebView2Loader.dll",
-            target_arch="x64",
-        )
-        assert not p4a_hook.is_allowed_desktop_asset(
             "webview/lib/WebBrowserInterop.x86.dll", target_arch="x64"
         )
-        assert p4a_hook.is_allowed_desktop_asset(
-            "webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
-            target_arch="x64",
-        )
+        for arch in ("win-arm64", "win-x64", "win-x86"):
+            assert p4a_hook.is_allowed_desktop_asset(
+                f"webview/lib/runtimes/{arch}/native/WebView2Loader.dll",
+                target_arch="x64",
+            )
         assert p4a_hook.is_allowed_desktop_asset(
             "idat_sync/ui/index.html", target_arch="x64"
         )
