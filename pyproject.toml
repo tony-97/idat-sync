@@ -41,7 +41,7 @@ idat_sync = "idat_sync.main:main"
 "idat_sync.ui" = ["index.html", "prerender/*.html", "icon.png", "icon.ico"]
 
 [dependency-groups]
-dev = ["ruff>=0.17.6", "pylint>=4.1.5", "mypy>=2.4.1"]
+dev = ["ruff>=0.17.6", "pylint>=4.2.0", "mypy>=2.4.1"]
 
 # ==========================================
 # RUFF: MAXIMUM STRICT LINT & FORMAT

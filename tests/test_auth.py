@@ -298,7 +298,7 @@ class TestAuthService(unittest.TestCase):
                         raise
                     finally:
                         sp_cleaned_up.append(True)
-                    return None
+                    raise AssertionError("unreachable")
 
             service = AuthService(
                 moodle_auth=FailingMoodlePort(),  # type: ignore[arg-type]

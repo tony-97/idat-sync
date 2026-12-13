@@ -494,7 +494,7 @@ class AndroidWebViewDriver:
         def _eval() -> None:
             jnius = importlib.import_module("jnius")
 
-            class _Callback(jnius.PythonJavaClass):  # type: ignore[name-defined]  # pylint: disable=too-few-public-methods
+            class _Callback(jnius.PythonJavaClass):  # type: ignore[name-defined]
                 __javainterfaces__: ClassVar[list[str]] = [
                     "android/webkit/ValueCallback"
                 ]
