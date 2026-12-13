@@ -395,9 +395,13 @@ class TestArchitectureBoundaries(unittest.TestCase):
         workflow = (root / ".github/workflows/build_and_deploy.yml").read_text(
             encoding="utf-8"
         )
-        assert "src/idat_sync/ui/icon.ico" in workflow
+        assert "idat_sync.spec" in workflow
         assert "src/idat_sync/ui/icon.png" in workflow
-        assert "--icon" in workflow
+
+        pyinstaller_spec = (root / "idat_sync.spec").read_text(encoding="utf-8")
+        assert "src/idat_sync/ui/icon.ico" in pyinstaller_spec
+        assert "src/idat_sync/ui/icon.png" in pyinstaller_spec
+        assert "icon=" in pyinstaller_spec
 
 
 if __name__ == "__main__":
