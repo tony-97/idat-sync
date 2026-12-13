@@ -3201,6 +3201,7 @@ class TestSyncPipeline(unittest.IsolatedAsyncioTestCase):  # pylint: disable=too
                 await dl.download(rec)
 
             assert captured_opts["updatetime"] is False
+            assert "postprocessors" not in captured_opts
             assert target.read_bytes() == b"mp4-bytes"
             assert int(target.stat().st_mtime) == remote_ts
             utime_spy.assert_called_once()

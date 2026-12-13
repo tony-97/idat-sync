@@ -323,7 +323,6 @@ class RecordingDownloader(Downloader[RecordingContent]):
         ydl_opts: dict[str, Any] = {
             "cookiefile": io.StringIO(self.cookies),
             "format_sort": ["proto:dash"],
-            "postprocessors": [{"key": "FFmpegMetadata"}],
             "format": "bestvideo+bestaudio/bestvideo",
             "concurrent_fragment_downloads": self.concurrent_fragments,
             "retries": 5,
