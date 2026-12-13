@@ -231,9 +231,9 @@ jobs:
           path: |
             .buildozer
             ${{ runner.temp }}/buildozer-cache
-          key: buildozer-docker-v2-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-docker-v3-${{ hashFiles('buildozer.spec', 'android/recipes/**') }}
           restore-keys: |
-            buildozer-docker-v2-
+            buildozer-docker-v3-
 
       - name: Build APK with Buildozer (Docker)
         run: |

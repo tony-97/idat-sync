@@ -110,6 +110,7 @@ class TestBuildozerSpec(unittest.TestCase):
         assert app.get("p4a.bootstrap") == "sdl2"
         assert app.get("android.archs") == "arm64-v8a"
         assert app.get("p4a.hook") == "android/p4a_hook.py"
+        assert app.get("p4a.local_recipes") == "android/recipes"
 
         reqs = [r.strip() for r in app["requirements"].split(",") if r.strip()]
         assert "kivy" not in reqs
@@ -635,6 +636,26 @@ class TestLiveDependencyContract(unittest.TestCase):
             if not p4a_hook.is_allowed_yt_dlp_extractor_module(mod)
         ]
         assert disallowed == []
+
+
+class TestFFmpegLocalRecipe(unittest.TestCase):
+    """Verify local p4a ffmpeg recipe restores --disable-everything."""
+
+    def test_patch_configure_args_prepends_disable_everything_and_extras(self) -> None:
+        """Restores --disable-everything first and adds metadata/remux flags."""
+        mod = importlib.import_module("android.recipes.ffmpeg")
+        patched = mod.patch_configure_args(("--enable-jni", "--enable-small"))
+        assert patched[0] == "--disable-everything"
+        assert "--enable-jni" in patched
+        assert "--enable-demuxer=ffmetadata,matroska" in patched
+        assert "--enable-muxer=ffmetadata,matroska" in patched
+        assert "--enable-bsf=aac_adtstoasc" in patched
+
+    def test_patch_configure_args_does_not_duplicate_disable_everything(self) -> None:
+        """Keep a single --disable-everything if upstream p4a already passes it."""
+        mod = importlib.import_module("android.recipes.ffmpeg")
+        patched = mod.patch_configure_args(("--disable-everything", "--enable-jni"))
+        assert patched.count("--disable-everything") == 1
 
 
 if __name__ == "__main__":

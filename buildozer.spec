@@ -21,6 +21,7 @@ android.add_jars = pywebview-android.jar
 android.gradle_dependencies = androidx.core:core:1.13.1
 android.add_resources = android/res/xml/file_paths.xml:xml/file_paths.xml
 p4a.hook = android/p4a_hook.py
+p4a.local_recipes = android/recipes
 android.api = 34
 android.minapi = 24
 android.archs = arm64-v8a
