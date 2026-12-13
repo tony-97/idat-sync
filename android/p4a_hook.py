@@ -9,8 +9,10 @@ from pathlib import Path
 
 MANIFEST_PATH = Path("src/main/AndroidManifest.xml")
 PROVIDER_XML = (
-    Path(__file__).resolve().parent / "fileprovider_manifest.xml"
-).read_text(encoding="utf-8").strip()
+    (Path(__file__).resolve().parent / "fileprovider_manifest.xml")
+    .read_text(encoding="utf-8")
+    .strip()
+)
 
 _SITE_PREFIX = "_python_bundle/site-packages/"
 
@@ -85,9 +87,30 @@ _DROP_STDLIB_PREFIXES = ("pydoc_data/", "_pyrepl/", "unittest/")
 _DROP_STDLIB_FILES = frozenset({"pdb.pyc", "pydoc.pyc", "turtle.pyc", "doctest.pyc"})
 
 _EXTRACTOR_REGISTRY_PATH = f"{_SITE_PREFIX}yt_dlp/extractor/_extractors.py"
-_EXTRACTOR_REGISTRY_BYTES = (
-    b"from .generic import GenericIE\n"
-    b"from .sharepoint import SharePointIE\n"
+EXTRACTOR_REGISTRY_BYTES = (
+    b"from .generic import GenericIE\nfrom .sharepoint import SharePointIE\n"
+)
+_EXTRACTOR_REGISTRY_BYTES = EXTRACTOR_REGISTRY_BYTES
+
+DESKTOP_EXCLUDES = (
+    "tkinter",
+    "unittest",
+    "pydoc",
+    "pydoc_data",
+    "doctest",
+    "pdb",
+    "turtle",
+    "_pyrepl",
+    "_codecs_jp",
+    "_codecs_hk",
+    "_codecs_cn",
+    "_codecs_kr",
+    "_codecs_tw",
+    "_testcapi",
+    "_testinternalcapi",
+    "_ctypes_test",
+    "yt_dlp.extractor._extractors",
+    "yt_dlp.extractor.lazy_extractors",
 )
 
 _REQUIRED_ANCHOR_FILES = (
@@ -126,6 +149,27 @@ def is_allowed_yt_dlp_extractor_module(module_name: str) -> bool:
         YT_DLP_EXTRACTOR_ALLOWLIST_MODULES,
         YT_DLP_EXTRACTOR_ALLOWLIST_PREFIXES,
     )
+
+
+def is_allowed_module(module_name: str) -> bool:
+    """Return whether a dotted Python module name passes shared pruning rules."""
+    if module_name == "office365" or module_name.startswith("office365."):
+        return is_allowed_office365_module(module_name)
+    if module_name == "yt_dlp.extractor" or module_name.startswith("yt_dlp.extractor."):
+        return is_allowed_yt_dlp_extractor_module(module_name)
+    return True
+
+
+def is_allowed_desktop_asset(dest_path: str, *, target_arch: str = "x64") -> bool:
+    """Return whether a PyInstaller data/binary destination path should be kept."""
+    norm = dest_path.replace("\\", "/")
+    if norm.endswith("pywebview-android.jar"):
+        return False
+    if "webview/lib/runtimes/win-" in norm:
+        return f"webview/lib/runtimes/win-{target_arch}/" in norm
+    if "WebBrowserInterop." in norm and norm.endswith(".dll"):
+        return norm.endswith(f"WebBrowserInterop.{target_arch}.dll")
+    return True
 
 
 def _path_to_module(rel_path: str) -> str:

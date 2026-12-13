@@ -658,5 +658,44 @@ class TestFFmpegLocalRecipe(unittest.TestCase):
         assert patched.count("--disable-everything") == 1
 
 
+class TestSharedDesktopPruning(unittest.TestCase):
+    """Verify shared allowlists and desktop asset filters used by idat_sync.spec."""
+
+    def test_is_allowed_module_filters_office365_and_yt_dlp(self) -> None:
+        """Allow non-pruned packages and allowlisted modules; reject unused ones."""
+        assert p4a_hook.is_allowed_module("httpx")
+        assert p4a_hook.is_allowed_module("office365.sharepoint.client_context")
+        assert p4a_hook.is_allowed_module("yt_dlp.extractor.sharepoint")
+        assert not p4a_hook.is_allowed_module("office365.intune.device")
+        assert not p4a_hook.is_allowed_module("yt_dlp.extractor.tiktok")
+
+    def test_is_allowed_desktop_asset_drops_android_and_foreign_arch(self) -> None:
+        """Drop pywebview-android.jar and non-target WebView2 runtime arches."""
+        assert not p4a_hook.is_allowed_desktop_asset(
+            "webview/lib/pywebview-android.jar", target_arch="x64"
+        )
+        assert not p4a_hook.is_allowed_desktop_asset(
+            "webview/lib/runtimes/win-arm64/native/WebView2Loader.dll",
+            target_arch="x64",
+        )
+        assert not p4a_hook.is_allowed_desktop_asset(
+            "webview/lib/WebBrowserInterop.x86.dll", target_arch="x64"
+        )
+        assert p4a_hook.is_allowed_desktop_asset(
+            "webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
+            target_arch="x64",
+        )
+        assert p4a_hook.is_allowed_desktop_asset(
+            "idat_sync/ui/index.html", target_arch="x64"
+        )
+
+    def test_idat_sync_spec_is_valid_python_and_uses_p4a_hook(self) -> None:
+        """idat_sync.spec parses cleanly and imports shared pruning from p4a_hook."""
+        spec_path = REPO_ROOT / "idat_sync.spec"
+        source = spec_path.read_text(encoding="utf-8")
+        ast.parse(source, filename=str(spec_path))
+        assert "p4a_hook" in source
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,23 +52,114 @@ jobs:
       - name: Checkout Code
         uses: actions/checkout@v7
 
-      - name: Setup FFmpeg
-        if: matrix.os != 'macos-latest'
-        uses: AnimMouse/setup-ffmpeg@v1
+      - name: Cache Minimal FFmpeg
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-minimal
+          key: ffmpeg-minimal-8.0.1-v1-${{ matrix.os }}
 
-      - name: Setup FFmpeg (macOS)
-        if: matrix.os == 'macos-latest'
+      - name: Setup MSYS2 (Windows)
+        if: matrix.os == 'windows-latest' && steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            make
+            diffutils
+            tar
+            xz
+            mingw-w64-x86_64-gcc
+
+      - name: Build Minimal FFmpeg (Windows)
+        if: matrix.os == 'windows-latest' && steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        shell: msys2 {0}
         run: |
-          mkdir -p "${{ runner.temp }}/ffmpeg"
-          cd "${{ runner.temp }}/ffmpeg"
-          for tool in ffmpeg ffprobe; do
-            url=$(curl -fsSL -o "${tool}.zip" -w '%{url_effective}' "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/${tool}.zip")
-            curl -fsSL "${url}.sha256" | shasum -a 256 -c -
-            unzip -qo "${tool}.zip"
-            rm -f "${tool}.zip"
-          done
-          chmod +x ffmpeg ffprobe
-          echo "${{ runner.temp }}/ffmpeg" >> "$GITHUB_PATH"
+          set -euo pipefail
+          OUT_DIR="$(cygpath -u "${{ runner.temp }}")/ffmpeg-minimal"
+          WORK_DIR="$(cygpath -u "${{ runner.temp }}")/ffmpeg-src"
+          mkdir -p "$OUT_DIR" "$WORK_DIR"
+          cd "$WORK_DIR"
+          curl -fsSL "https://www.ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz" -o ffmpeg.tar.xz
+          echo "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41  ffmpeg.tar.xz" | sha256sum -c -
+          tar -xf ffmpeg.tar.xz
+          cd ffmpeg-8.0.1
+          ./configure \
+            --target-os=mingw32 \
+            --arch=x86_64 \
+            --extra-ldflags="-static" \
+            --disable-everything \
+            --enable-small \
+            --disable-doc \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-avdevice \
+            --disable-network \
+            --disable-autodetect \
+            --disable-x86asm \
+            --disable-debug \
+            --disable-shared \
+            --enable-static \
+            --enable-protocol=file \
+            --enable-demuxer=mov,matroska,aac,mp3,ffmetadata \
+            --enable-muxer=mp4,mov,matroska,webm,ipod,ffmetadata \
+            --enable-parser=h264,hevc,av1,vp9,aac,opus,vorbis \
+            --enable-bsf=aac_adtstoasc \
+            --enable-filter=null,format,aformat,trim,atrim
+          make -j"$(nproc)"
+          strip ffmpeg.exe
+          cp ffmpeg.exe "$OUT_DIR/ffmpeg.exe"
+          "$OUT_DIR/ffmpeg.exe" -version
+          ls -lh "$OUT_DIR/ffmpeg.exe"
+
+      - name: Build Minimal FFmpeg (Linux/macOS)
+        if: matrix.os != 'windows-latest' && steps.cache-ffmpeg.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ runner.temp }}/ffmpeg-minimal"
+          WORK_DIR="${{ runner.temp }}/ffmpeg-src"
+          mkdir -p "$OUT_DIR" "$WORK_DIR"
+          cd "$WORK_DIR"
+          curl -fsSL "https://www.ffmpeg.org/releases/ffmpeg-8.0.1.tar.xz" -o ffmpeg.tar.xz
+          if command -v sha256sum >/dev/null 2>&1; then
+            echo "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41  ffmpeg.tar.xz" | sha256sum -c -
+          else
+            echo "05ee0b03119b45c0bdb4df654b96802e909e0a752f72e4fe3794f487229e5a41  ffmpeg.tar.xz" | shasum -a 256 -c -
+          fi
+          tar -xf ffmpeg.tar.xz
+          cd ffmpeg-8.0.1
+          ./configure \
+            --disable-everything \
+            --enable-small \
+            --disable-doc \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-avdevice \
+            --disable-network \
+            --disable-autodetect \
+            --disable-x86asm \
+            --disable-debug \
+            --disable-shared \
+            --enable-static \
+            --enable-protocol=file \
+            --enable-demuxer=mov,matroska,aac,mp3,ffmetadata \
+            --enable-muxer=mp4,mov,matroska,webm,ipod,ffmetadata \
+            --enable-parser=h264,hevc,av1,vp9,aac,opus,vorbis \
+            --enable-bsf=aac_adtstoasc \
+            --enable-filter=null,format,aformat,trim,atrim
+          JOBS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+          make -j"$JOBS"
+          if [ "$RUNNER_OS" == "macOS" ]; then
+            strip -x ffmpeg
+          else
+            strip ffmpeg
+          fi
+          cp ffmpeg "$OUT_DIR/ffmpeg"
+          chmod +x "$OUT_DIR/ffmpeg"
+          "$OUT_DIR/ffmpeg" -version
+          ls -lh "$OUT_DIR/ffmpeg"
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -113,18 +204,12 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" == "Windows" ]; then
-            SEP=";"
-            FFMPEG_PATH=$(cygpath -w "$(which ffmpeg)")
-            FFPROBE_PATH=$(cygpath -w "$(which ffprobe)")
+            FFMPEG_PATH="$(cygpath -w "${{ runner.temp }}/ffmpeg-minimal/ffmpeg.exe")"
+          else
+            FFMPEG_PATH="${{ runner.temp }}/ffmpeg-minimal/ffmpeg"
+          fi
 
-            # Ensure Windows binaries have the .exe extension
-            [[ "$FFMPEG_PATH" != *".exe" ]] && FFMPEG_PATH="${FFMPEG_PATH}.exe"
-            [[ "$FFPROBE_PATH" != *".exe" ]] && FFPROBE_PATH="${FFPROBE_PATH}.exe"
-            ICON_ARGS=(--icon "src/idat_sync/ui/icon.ico")
-          elif [ "$RUNNER_OS" == "macOS" ]; then
-            SEP=":"
-            FFMPEG_PATH=$(which ffmpeg)
-            FFPROBE_PATH=$(which ffprobe)
+          if [ "$RUNNER_OS" == "macOS" ]; then
             mkdir -p build/idat_sync.iconset
             for sz in 16 32 128 256; do
               sips -z "$sz" "$sz" src/idat_sync/ui/icon.png --out "build/idat_sync.iconset/icon_${sz}x${sz}.png" >/dev/null
@@ -132,38 +217,9 @@ jobs:
             done
             cp src/idat_sync/ui/icon.png build/idat_sync.iconset/icon_512x512.png
             iconutil -c icns build/idat_sync.iconset -o build/idat_sync.icns
-            ICON_ARGS=(--icon "build/idat_sync.icns")
-          else
-            SEP=":"
-            FFMPEG_PATH=$(which ffmpeg)
-            FFPROBE_PATH=$(which ffprobe)
-            ICON_ARGS=()
           fi
 
-          if [ "$RUNNER_OS" == "macOS" ]; then
-            ONEFILE_FLAG=""
-          else
-            ONEFILE_FLAG="--onefile"
-          fi
-
-          pyinstaller \
-          --windowed \
-          $ONEFILE_FLAG \
-          "${ICON_ARGS[@]}" \
-          --collect-all yt_dlp \
-          --copy-metadata yt-dlp \
-          --hidden-import webview \
-          --hidden-import yt_dlp.extractor \
-          --hidden-import yt_dlp.postprocessor \
-          --add-data "src/idat_sync/ui/index.html${SEP}idat_sync/ui" \
-          --add-data "src/idat_sync/ui/prerender${SEP}idat_sync/ui/prerender" \
-          --add-data "src/idat_sync/ui/icon.png${SEP}idat_sync/ui" \
-          --add-data "src/idat_sync/ui/icon.ico${SEP}idat_sync/ui" \
-          --add-binary "$FFMPEG_PATH${SEP}." \
-          --add-binary "$FFPROBE_PATH${SEP}." \
-          --name idat_sync \
-          --paths=src/idat_sync \
-          ./src/idat_sync/main.py
+          IDAT_FFMPEG_PATH="$FFMPEG_PATH" pyinstaller --clean --noconfirm idat_sync.spec
 
       - name: Fix MacOS app bundle
         if: matrix.os == 'macos-latest'
